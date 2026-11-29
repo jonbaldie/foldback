@@ -1,5 +1,17 @@
 # Revision history for foldback
 
+## 0.1.11.0 -- 2026-11-29
+
+* Refuse non-regular snapshot lock files before backup, so a planted symlink
+  cannot truncate an external file.
+* Reject symlinked repository metadata (format marker, snapshot manifests,
+  and digest sidecars) before reading it.
+* Reject snapshot names too long for digest sidecars before repository
+  initialization.
+* Reject snapshot manifests containing interior NUL bytes in entry paths or
+  symlink targets.
+* Derive staging-leftover detection from a single staging seam.
+
 ## 0.1.10.0 -- 2026-11-22
 
 * Reduce memory use when listing and verifying repositories with many snapshots.
