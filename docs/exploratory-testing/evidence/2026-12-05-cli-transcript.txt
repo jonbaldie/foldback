@@ -787,3 +787,115 @@ rc=0
 r1	1 files	5 bytes
 r2	1 files	5 bytes
 
+== setup: repo + snapshot ==
+### /workspace/dist-newstyle/build/aarch64-linux/ghc-9.12.2/foldback-0.1.11.0/x/foldback/build/foldback/foldback backup src --repo repo --name s1
+rc=0
+--out--
+snapshot s1: 2 files, 11 bytes
+--err--
+
+== source-inside-repo backup (source dir lives inside the repo dir) ==
+### /workspace/dist-newstyle/build/aarch64-linux/ghc-9.12.2/foldback-0.1.11.0/x/foldback/build/foldback/foldback backup repo/inner-src --repo repo --name inner
+rc=1
+--out--
+--err--
+repository must be outside the source tree
+
+### /workspace/dist-newstyle/build/aarch64-linux/ghc-9.12.2/foldback-0.1.11.0/x/foldback/build/foldback/foldback list --repo repo
+rc=0
+--out--
+s1	2 files	11 bytes
+--err--
+
+### /workspace/dist-newstyle/build/aarch64-linux/ghc-9.12.2/foldback-0.1.11.0/x/foldback/build/foldback/foldback verify --repo repo
+rc=0
+--out--
+verified 1 snapshots, 2 objects
+--err--
+
+== restore into pre-existing EMPTY directory ==
+### /workspace/dist-newstyle/build/aarch64-linux/ghc-9.12.2/foldback-0.1.11.0/x/foldback/build/foldback/foldback restore s1 preempty --repo repo
+rc=0
+--out--
+restored s1 to preempty
+--err--
+
+a.txt
+b.txt
+alpha
+== backup of an empty source directory ==
+### /workspace/dist-newstyle/build/aarch64-linux/ghc-9.12.2/foldback-0.1.11.0/x/foldback/build/foldback/foldback backup emptysrc --repo repo --name empty-snap
+rc=0
+--out--
+snapshot empty-snap: 0 files, 0 bytes
+--err--
+
+### /workspace/dist-newstyle/build/aarch64-linux/ghc-9.12.2/foldback-0.1.11.0/x/foldback/build/foldback/foldback list --repo repo
+rc=0
+--out--
+empty-snap	0 files	0 bytes
+s1	2 files	11 bytes
+--err--
+
+### /workspace/dist-newstyle/build/aarch64-linux/ghc-9.12.2/foldback-0.1.11.0/x/foldback/build/foldback/foldback restore empty-snap out-empty --repo repo
+rc=0
+--out--
+restored empty-snap to out-empty
+--err--
+
+out-empty
+== restore targeting the (empty) source tree itself ==
+### /workspace/dist-newstyle/build/aarch64-linux/ghc-9.12.2/foldback-0.1.11.0/x/foldback/build/foldback/foldback restore s1 emptysrc --repo repo
+rc=0
+--out--
+restored s1 to emptysrc
+--err--
+
+a.txt
+b.txt
+== garbage manifest restore ==
+### /workspace/dist-newstyle/build/aarch64-linux/ghc-9.12.2/foldback-0.1.11.0/x/foldback/build/foldback/foldback restore s1 out-g --repo repo-garbage
+rc=1
+--out--
+--err--
+invalid snapshot: repo-garbage/snapshots/s1
+
+### /workspace/dist-newstyle/build/aarch64-linux/ghc-9.12.2/foldback-0.1.11.0/x/foldback/build/foldback/foldback verify --repo repo-garbage
+rc=1
+--out--
+--err--
+invalid snapshot: repo-garbage/snapshots/s1
+
+== recursive restore fidelity (diff -r) + modes ==
+### /workspace/dist-newstyle/build/aarch64-linux/ghc-9.12.2/foldback-0.1.11.0/x/foldback/build/foldback/foldback backup rsrc --repo repoR --name r1
+rc=0
+--out--
+snapshot r1: 2 files, 8 bytes
+--err--
+
+### /workspace/dist-newstyle/build/aarch64-linux/ghc-9.12.2/foldback-0.1.11.0/x/foldback/build/foldback/foldback restore r1 outR --repo repoR
+rc=0
+--out--
+restored r1 to outR
+--err--
+
+diff -r: IDENTICAL
+a.txt src=755 restored=600
+sub/b.txt src=644 restored=600
+dirs: sub src=700 restored=777; root src=777 restored=777
+== hard link identity after restore ==
+### /workspace/dist-newstyle/build/aarch64-linux/ghc-9.12.2/foldback-0.1.11.0/x/foldback/build/foldback/foldback backup hsrc --repo repoH --name h1
+rc=0
+--out--
+snapshot h1: 2 files, 10 bytes
+--err--
+
+### /workspace/dist-newstyle/build/aarch64-linux/ghc-9.12.2/foldback-0.1.11.0/x/foldback/build/foldback/foldback restore h1 outH --repo repoH
+rc=0
+--out--
+restored h1 to outH
+--err--
+
+1 linkcount outH/h1.txt
+1 linkcount outH/h2.txt
+contents identical
