@@ -51,7 +51,11 @@ directory ([script](evidence/2026-12-05-compare-rerun.sh),
 [log](evidence/2026-12-05-compare-rerun.log)), with the same
 result: 124 identical exit-code lines, identical result
 messages, and only ordering/tmpfs-size classes in the full
-diff.
+diff. A third deviation was a one-line scratch-path pointer file
+(`/tmp/et_scratch_path`) written at the start of the run outside
+the scratch directory; it held only the scratch path, no journey
+check depended on it, it was removed in the first round
+(verified absent), and it was never recreated.
 
 Issue search (performed 2026-12-05, before any filing decision):
 `gh issue list --state open` returned #33, #34, #35 (all

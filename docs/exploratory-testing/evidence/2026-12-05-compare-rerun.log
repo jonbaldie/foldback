@@ -46,15 +46,18 @@ RC SEQUENCES IDENTICAL
 == result-message sequence comparison ==
 MESSAGE SEQUENCES IDENTICAL
 == comparison temp files live only in scratch: ==
-total 184
-drwxr-xr-x@ 11 jonathanbaldie  staff    352 Dec  5 03:05 .
+total 216
+drwxr-xr-x@ 14 jonathanbaldie  staff    448 Dec  5 03:06 .
 drwxr-xr-x@ 18 jonathanbaldie  staff    576 Dec  5 03:05 ..
--rw-r--r--@  1 jonathanbaldie  staff   1402 Dec  5 03:05 comparison.log
--rw-r--r--@  1 jonathanbaldie  staff    840 Dec  5 03:05 normalized.diff
--rw-r--r--@  1 jonathanbaldie  staff   5721 Dec  5 03:05 orig.msg
--rw-r--r--@  1 jonathanbaldie  staff    620 Dec  5 03:05 orig.rc
--rw-r--r--@  1 jonathanbaldie  staff  28670 Dec  5 03:05 orig.txt
--rw-r--r--@  1 jonathanbaldie  staff   5721 Dec  5 03:05 rerun.msg
--rw-r--r--@  1 jonathanbaldie  staff    620 Dec  5 03:05 rerun.rc
--rw-r--r--@  1 jonathanbaldie  staff  28670 Dec  5 03:05 rerun.txt
+-rw-r--r--@  1 jonathanbaldie  staff   1297 Dec  5 03:06 build-image.log
+-rw-r--r--@  1 jonathanbaldie  staff     53 Dec  5 03:06 check.log
+-rw-r--r--@  1 jonathanbaldie  staff   1402 Dec  5 03:17 comparison.log
+-rw-r--r--@  1 jonathanbaldie  staff    840 Dec  5 03:17 normalized.diff
+-rw-r--r--@  1 jonathanbaldie  staff   5721 Dec  5 03:17 orig.msg
+-rw-r--r--@  1 jonathanbaldie  staff    620 Dec  5 03:17 orig.rc
+-rw-r--r--@  1 jonathanbaldie  staff  28670 Dec  5 03:17 orig.txt
+-rw-r--r--@  1 jonathanbaldie  staff   5721 Dec  5 03:17 rerun.msg
+-rw-r--r--@  1 jonathanbaldie  staff    620 Dec  5 03:17 rerun.rc
+-rw-r--r--@  1 jonathanbaldie  staff  28670 Dec  5 03:17 rerun.txt
 -rwxr-xr-x@  1 jonathanbaldie  staff   1632 Dec  5 03:05 run-comparison.sh
+-rw-r--r--@  1 jonathanbaldie  staff   6033 Dec  5 03:06 test.log

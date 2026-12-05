@@ -29,3 +29,14 @@ all result-message lines identical between original and rerun
 transcripts; the full normalized diff shows only ordering and
 tmpfs directory-size classes. The comparison script and log are
 published with the report.
+
+## Third deviation (scratch-path pointer file)
+
+At the start of the run, a one-line pointer file recording the
+scratch directory path was written to /tmp/et_scratch_path on the
+host, outside the designated scratch directory. It contained only
+the scratch path (no test data), no journey check depended on it
+(every command re-derived or hardcoded the path), and it was
+removed in the first round (verified absent). The file was never
+recreated; subsequent rounds used the scratch path inline. No
+check outcomes depended on it.
