@@ -23,9 +23,10 @@ container (logs in the evidence directory).
 
 Issue search (performed 2026-12-05, before any filing decision):
 `gh issue list --state open` returned #33, #34, #35 (all
-deepening/hardening work). `gh issue list --state closed` returned
-#18–#21, #23, #30, #32, #36–#41, #49–#51, #57, #58, #61, #62, #66–#68,
-#72, #80, #81, #91–#94. The bodies of #21, #30, #57, and #68 were
+deepening/hardening work). `gh issue list --state closed` (default limit) returned
+#18, #19, #20, #21, #22, #23, #30, #32, #36, #38, #39, #40, #41, #49,
+#50, #51, #57, #58, #61, #62, #66, #67, #68, #72, #80, #81, #91, #92,
+#93, #94. The bodies of #21, #30, #57, and #68 were
 read, and #51/#93 were noted for the validate-before-init behavior.
 The pass found no confirmed bugs, so no new issues were filed.
 
