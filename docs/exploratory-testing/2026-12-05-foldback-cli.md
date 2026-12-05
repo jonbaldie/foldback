@@ -9,9 +9,13 @@ project has no dependency lockfile, so the documented `cabal update`
 image build was used and the project build was not frozen — another
 build can resolve different dependency versions. Build output lived
 in the container tmpfs mounts. Fixtures were created inside the
-container under `/tmp/et1`–`/tmp/et5` and were removed with the
-container. The driving scripts and the combined transcript are in
-[evidence](evidence/2026-12-05-cli-transcript.txt); the scripts were
+designated scratch directory (created with
+`mktemp -d "$TMPDIR/et.XXXXXX"`, mounted into the container as
+`/scratch`) under `/scratch/rerun/et1`–`/scratch/rerun/et5`; the
+driving scripts and transcripts are in
+[evidence](evidence/2026-12-05-cli-transcript.txt) (original pass)
+and [rerun transcript](evidence/2026-12-05-cli-rerun-transcript.txt)
+(scratch-fixture rerun); the scripts were
 run via stdin (`docker exec -i … bash -s`) so the script files
 themselves stayed outside the checkout until this report was
 published. Scripts 1, 2, 3, and 5 delete their own fixture
@@ -20,6 +24,24 @@ deliberately continues the state left by script 3 (its stale lock
 file and symlink fixtures) and is only meaningful after script 3.
 `cabal check` and `cabal test foldback-test` both passed in the
 container (logs in the evidence directory).
+
+## Scratch deviation and rerun
+
+The first pass placed journey fixtures under `/tmp/et1`–`/tmp/et5`
+inside the dev container instead of the designated scratch
+directory; only the scripts and run logs were in the scratch
+directory. The misplaced fixtures were removed when the dev
+container was removed after the first pass (`docker rm -f`; no
+`/tmp/et*` remains in the container or on the host for this run).
+All five journey scripts were then rerun from a fresh container
+with the scratch directory mounted at `/scratch` and fixtures at
+`/scratch/rerun/et*` (scripts and transcript in the evidence
+directory). The rerun differed from the original only in
+non-outcome details — auto-generated snapshot timestamps,
+`find` listing order, and a tmpfs directory-size figure — while
+all 124 exit-code lines and all result messages were identical.
+The deviation is also recorded in
+[evidence/2026-12-05-scratch-deviation.md](evidence/2026-12-05-scratch-deviation.md).
 
 Issue search (performed 2026-12-05, before any filing decision):
 `gh issue list --state open` returned #33, #34, #35 (all
