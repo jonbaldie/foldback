@@ -42,6 +42,16 @@ non-outcome details — auto-generated snapshot timestamps,
 all 124 exit-code lines and all result messages were identical.
 The deviation is also recorded in
 [evidence/2026-12-05-scratch-deviation.md](evidence/2026-12-05-scratch-deviation.md).
+While comparing the rerun against the original, four normalized
+working files were briefly written to the host `/tmp`
+(`/tmp/orig.txt`, `/tmp/rerun.txt`, `/tmp/n1.txt`, `/tmp/n2.txt`)
+outside the scratch directory; all four were removed (verified
+absent) and the comparison was rerun entirely inside the scratch
+directory ([script](evidence/2026-12-05-compare-rerun.sh),
+[log](evidence/2026-12-05-compare-rerun.log)), with the same
+result: 124 identical exit-code lines, identical result
+messages, and only ordering/tmpfs-size classes in the full
+diff.
 
 Issue search (performed 2026-12-05, before any filing decision):
 `gh issue list --state open` returned #33, #34, #35 (all
