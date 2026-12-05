@@ -1,0 +1,60 @@
+== full normalized diff (benign ordering/timestamp classes only) ==
+353c353
+< drwxrwxrwx 2 root root 40 DATE out/empty-dir
+---
+> drwxrwxrwx 1 root root 64 DATE out/empty-dir
+384,389c384
+< deep/nested/tgt/ünïcode.txt
+< deep/nested/tgt/sub
+< deep/nested/tgt/sub/hard2.txt
+< deep/nested/tgt/sub/dup.txt
+< deep/nested/tgt/sub/deep
+< deep/nested/tgt/link-file
+---
+> deep/nested/tgt/.hidden
+391d385
+< deep/nested/tgt/hard1.txt
+393c387
+< deep/nested/tgt/empty-dir
+---
+> deep/nested/tgt/dangling
+396,397c390,396
+< deep/nested/tgt/dangling
+< deep/nested/tgt/bin.dat
+---
+> deep/nested/tgt/link-file
+> deep/nested/tgt/empty-dir
+> deep/nested/tgt/ünïcode.txt
+> deep/nested/tgt/sub
+> deep/nested/tgt/sub/deep
+> deep/nested/tgt/sub/dup.txt
+> deep/nested/tgt/sub/hard2.txt
+398a398,399
+> deep/nested/tgt/bin.dat
+> deep/nested/tgt/hard1.txt
+400d400
+< deep/nested/tgt/.hidden
+674d673
+< repoF/FORMAT
+678a678
+> repoF/FORMAT
+== exit-code sequence comparison ==
+     124 /Users/jonathanbaldie/.fleet/events/scratch/c5d79a4a48f1d0cd6d0b1b552fe9ba617cb2092a590e1f3930716f3d8e9d0bfc/et.mCkfX6/rerun/compare/orig.rc
+     124 /Users/jonathanbaldie/.fleet/events/scratch/c5d79a4a48f1d0cd6d0b1b552fe9ba617cb2092a590e1f3930716f3d8e9d0bfc/et.mCkfX6/rerun/compare/rerun.rc
+     248 total
+RC SEQUENCES IDENTICAL
+== result-message sequence comparison ==
+MESSAGE SEQUENCES IDENTICAL
+== comparison temp files live only in scratch: ==
+total 184
+drwxr-xr-x@ 11 jonathanbaldie  staff    352 Dec  5 03:05 .
+drwxr-xr-x@ 18 jonathanbaldie  staff    576 Dec  5 03:05 ..
+-rw-r--r--@  1 jonathanbaldie  staff   1402 Dec  5 03:05 comparison.log
+-rw-r--r--@  1 jonathanbaldie  staff    840 Dec  5 03:05 normalized.diff
+-rw-r--r--@  1 jonathanbaldie  staff   5721 Dec  5 03:05 orig.msg
+-rw-r--r--@  1 jonathanbaldie  staff    620 Dec  5 03:05 orig.rc
+-rw-r--r--@  1 jonathanbaldie  staff  28670 Dec  5 03:05 orig.txt
+-rw-r--r--@  1 jonathanbaldie  staff   5721 Dec  5 03:05 rerun.msg
+-rw-r--r--@  1 jonathanbaldie  staff    620 Dec  5 03:05 rerun.rc
+-rw-r--r--@  1 jonathanbaldie  staff  28670 Dec  5 03:05 rerun.txt
+-rwxr-xr-x@  1 jonathanbaldie  staff   1632 Dec  5 03:05 run-comparison.sh

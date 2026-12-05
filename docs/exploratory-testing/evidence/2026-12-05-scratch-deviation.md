@@ -15,3 +15,17 @@ Remediation: rerun all five journey scripts with fixtures under
 fresh dev container), compare outcomes against the original
 transcripts, and record the deviation + rerun in the published report
 before claiming completion.
+
+## Second deviation (comparison temp files)
+
+During the rerun comparison, normalized working files were written
+to /tmp/orig.txt, /tmp/rerun.txt, /tmp/n1.txt, and /tmp/n2.txt on
+the host, outside the designated scratch directory. All four files
+were removed (verified absent), and the comparison was rerun
+entirely inside the scratch directory
+(scratch/rerun/compare/run-comparison.sh, outputs in
+scratch/rerun/compare/). Rerun result: all 124 exit-code lines and
+all result-message lines identical between original and rerun
+transcripts; the full normalized diff shows only ordering and
+tmpfs directory-size classes. The comparison script and log are
+published with the report.
