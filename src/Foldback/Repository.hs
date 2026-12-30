@@ -690,7 +690,34 @@ prepareTarget unnormalisedTarget = do
       contents <- listDirectory target
       unless (null contents) (throwIO (RestoreTargetNotEmpty target))
     Right _ -> throwIO (RestoreTargetNotDirectory target)
-    Left _ -> createDirectoryIfMissing True target
+    Left err
+      | isDoesNotExistError err -> createRestoreTarget target
+      | otherwise -> rejectUnusableTarget target
+
+createRestoreTarget :: FilePath -> IO ()
+createRestoreTarget target = do
+  result <- tryIOError (createDirectoryIfMissing True target)
+  case result of
+    Right () -> pure ()
+    Left _ -> rejectUnusableTarget target
+
+-- The target cannot be created or inspected. Classify by the first existing
+-- prefix: a non-directory ancestor (which makes the lstat fail with ENOTDIR)
+-- is reported like a non-directory target, and any other failure (such as a
+-- permission error) is a typed refusal rather than a raw IOException.
+rejectUnusableTarget :: FilePath -> IO ()
+rejectUnusableTarget target = go (pathPrefixes target)
+ where
+  go [] = throwIO (RestoreTargetUnavailable target)
+  go (prefix : rest) = do
+    result <- tryIOError (Posix.getSymbolicLinkStatus prefix)
+    case result of
+      Right status
+        | Posix.isDirectory status -> go rest
+        | otherwise -> throwIO (RestoreTargetNotDirectory target)
+      Left err
+        | isDoesNotExistError err -> go rest
+        | otherwise -> throwIO (RestoreTargetUnavailable target)
 
 -- Refuse a target path whose any existing component, from the root down to
 -- the target itself, is a symbolic link: creating a missing target under
