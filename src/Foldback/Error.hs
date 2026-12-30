@@ -6,6 +6,7 @@ data FoldbackError
   = EmptyRepositoryPath
   | NotARepository FilePath
   | RepositoryFormatNotRegularFile
+  | RepositoryLayoutNotDirectory FilePath
   | UnsupportedRepositoryFormat
   | EmptySource
   | SourceNotDirectory FilePath
@@ -52,6 +53,7 @@ renderError problem = case problem of
   EmptyRepositoryPath -> "repository path cannot be empty"
   NotARepository p -> "not a foldback repository: " <> p
   RepositoryFormatNotRegularFile -> "repository format marker is not a regular file"
+  RepositoryLayoutNotDirectory p -> "repository layout directory is not a directory: " <> p
   UnsupportedRepositoryFormat -> "unsupported repository format"
   EmptySource -> "source cannot be empty"
   SourceNotDirectory p -> "source is not a directory: " <> p

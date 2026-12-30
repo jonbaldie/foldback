@@ -70,6 +70,7 @@ tests =
   , ("both open modes reject unsupported format", testOpenRejectsUnsupportedFormat)
   , ("both open modes reject an empty path", testOpenRejectsEmptyPath)
   , ("read open rejects an incomplete repository layout", testOpenRejectsIncompleteLayout)
+  , ("both open modes reject symlinked layout directories", testRejectsSymlinkedLayoutDirectories)
   , ("library backup prepares before repository creation", testLibraryBackupPreparation)
   , ("backup manifest traversal order", testBackupManifestTraversalOrder)
   , ("backup and restore", testBackupAndRestore)
@@ -150,6 +151,7 @@ testTypedErrors = withTemporaryDirectory "foldback-typed-errors" $ \sandbox -> d
   let examples =
         [ (EmptyRepositoryPath, "repository path cannot be empty")
         , (NotARepository "example", "not a foldback repository: example")
+        , (RepositoryLayoutNotDirectory "example", "repository layout directory is not a directory: example")
         , (UnsupportedRepositoryFormat, "unsupported repository format")
         , (EmptySource, "source cannot be empty")
         , (SourceNotDirectory "example", "source is not a directory: example")
@@ -310,10 +312,48 @@ testOpenRejectsIncompleteLayout = withTemporaryDirectory "foldback-incomplete-la
       if isDirectory
         then createDirectory (repositoryPath </> name)
         else writeFile (repositoryPath </> name) ""
+    let expected = case filter (\(_, isDirectoryEntry) -> not isDirectoryEntry) entries of
+          [(badName, _)] -> "repository layout directory is not a directory: " <> repositoryPath </> badName
+          _ -> "not a foldback repository: " <> repositoryPath
     assertRepositoryOpenFails
       ("read open rejects a repository with " <> label)
-      ("not a foldback repository: " <> repositoryPath)
+      expected
       (openRepository repositoryPath)
+
+testRejectsSymlinkedLayoutDirectories :: IO ()
+testRejectsSymlinkedLayoutDirectories = withTemporaryDirectory "foldback-symlinked-layout-test" $ \sandbox -> do
+  let outside = sandbox </> "outside"
+  createDirectory outside
+  forM_ (zip [0 :: Int ..] ["objects", "snapshots"]) $ \(index, linked) -> do
+    let repositoryPath = sandbox </> ("repository-" <> show index)
+        other = if linked == "objects" then "snapshots" else "objects"
+        expected = "repository layout directory is not a directory: " <> repositoryPath </> linked
+    createDirectory repositoryPath
+    writeFile (repositoryPath </> "FORMAT") "foldback 1\n"
+    createDirectoryLink outside (repositoryPath </> linked)
+    createDirectory (repositoryPath </> other)
+    assertRepositoryOpenFails
+      ("read open rejects a symlinked " <> linked <> " directory")
+      expected
+      (openRepository repositoryPath)
+    assertRepositoryOpenFails
+      ("create-or-open rejects a symlinked " <> linked <> " directory")
+      expected
+      (createOrOpenRepository repositoryPath)
+    listResult <- runExecutable ["list", "--repo", repositoryPath]
+    assertLeftContaining
+      ("list refuses a repository with a symlinked " <> linked <> " directory")
+      expected
+      listResult
+
+  let source = sandbox </> "source"
+      repositoryPath = sandbox </> "repository"
+  createDirectory source
+  writeFile (source </> "a.txt") "data"
+  _ <- runExecutable ["backup", source, "--repo", repositoryPath, "--name", "s1"]
+  createDirectoryLink repositoryPath (sandbox </> "repository-link")
+  linkedRootResult <- runExecutable ["restore", "s1", sandbox </> "restored", "--repo", sandbox </> "repository-link"]
+  assertRightContaining "a symlinked repository root path still opens" "restored s1" linkedRootResult
 
 testOpenRejectsEmptyPath :: IO ()
 testOpenRejectsEmptyPath = do
