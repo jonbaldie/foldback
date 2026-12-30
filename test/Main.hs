@@ -2047,7 +2047,9 @@ testOutputEncoding = withTemporaryDirectory "foldback-output-encoding-test" $ \s
   -- must reach the child through the shell: printf emits them literally.
   let rawRestore = "exec foldback restore s1 \"" ++ sandbox ++ "/$(printf '\\377\\376')\" --repo \"" ++ repository ++ "\""
   restored <- runShellExecutable rawRestore
-  assertRightContaining "restore to an invalid-byte target exits successfully" "restored s1" restored
+  case restored of
+    Right actual | "restored s1" `isInfixOf` actual -> pure ()
+    other -> error ("restore to an invalid-byte target exits successfully, got: " <> show other)
   invalidContent <- readFile (invalidTarget </> "a.txt")
   assertEqual "invalid-byte target content is restored" "data" invalidContent
 
