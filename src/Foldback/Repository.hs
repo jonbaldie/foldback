@@ -35,7 +35,7 @@ import Foldback.Algebra
 import Foldback.Error (FoldbackError (..))
 import Foldback.Staging (Staging (..), isStagingLeftover, withStagedFile)
 import Foldback.TreeScanner (scanSourceTree)
-import Foreign.C.Error (Errno (..), eNAMETOOLONG)
+import Foreign.C.Error (Errno (..), eACCES, eAGAIN, eNAMETOOLONG)
 import GHC.IO.Exception (IOException (ioe_errno))
 import Numeric (showHex)
 import System.Directory
@@ -214,7 +214,15 @@ restore repository name unnormalisedTarget = do
   ensureDisjoint RestoreTargetOverlapsRepository (repositoryRoot repository) target
   snapshot <- loadCommittedSnapshot repository name
   prepareTarget target
-  void (foldM (restoreEntry repository target) Set.empty (snapshotEntries snapshot))
+  -- Concurrent restores race the empty check inside prepareTarget: two
+  -- processes can both observe an empty target and then interleave writes,
+  -- producing a tree equal to neither snapshot while both report success.
+  -- Serialize on an exclusive lock on the target and re-check
+  -- emptiness under the lock, so exactly one restore writes and later
+  -- waiters refuse the now-populated target.
+  withTargetLock target $ do
+    requireEmptyTarget target
+    void (foldM (restoreEntry repository target) Set.empty (snapshotEntries snapshot))
 
 -- The read side of a committed snapshot: name validation, manifest reading,
 -- digest cross-checks, and structural coherence all happen here and nowhere
@@ -686,11 +694,72 @@ prepareTarget unnormalisedTarget = do
   -- directory this command may write through.
   targetStatus <- tryIOError (Posix.getSymbolicLinkStatus target)
   case targetStatus of
-    Right status | Posix.isDirectory status -> do
-      contents <- listDirectory target
-      unless (null contents) (throwIO (RestoreTargetNotEmpty target))
+    Right status | Posix.isDirectory status -> requireEmptyTarget target
     Right _ -> throwIO (RestoreTargetNotDirectory target)
     Left _ -> createDirectoryIfMissing True target
+
+requireEmptyTarget :: FilePath -> IO ()
+requireEmptyTarget target = do
+  contents <- listDirectory target
+  -- A previous restore killed mid-flight leaves its lock file behind; it is
+  -- ours, not user content, so it never makes the target "not empty".
+  unless (null [name | name <- contents, name /= restoreLockName]) (throwIO (RestoreTargetNotEmpty target))
+
+-- The restore lock lives inside the target directory: the parent need not
+-- stay writable, aliased spellings of the target share one lock, and the
+-- file is removed on release so a completed restore leaves no artifact.
+restoreLockName :: String
+restoreLockName = ".foldback-restore.lock"
+
+-- Hold an exclusive lock for the duration of a restore. A concurrent
+-- restore fails fast with RestoreAlreadyInProgress (or, if it arrives after
+-- the holder finished, refuses the populated target under the lock).
+-- lock file on release, a waiter can wake up holding a lock on an unlinked
+-- inode while a newcomer locks a fresh file at the same path; after
+-- acquiring, verify the path still names our inode and retry if a previous
+-- holder released in between, so exclusion never splits across generations.
+withTargetLock :: FilePath -> IO a -> IO a
+withTargetLock target action =
+  bracket acquireLock releaseLock (const action)
+ where
+  lockPath = target </> restoreLockName
+  acquireLock = do
+    -- createFile follows symlinks and truncates its target, so refuse a
+    -- planted non-regular lock path first (the same lstat pattern as the
+    -- snapshot reservation lock).
+    statusResult <- tryIOError (Posix.getSymbolicLinkStatus lockPath)
+    case statusResult of
+      Left _ -> pure ()
+      Right status
+        | Posix.isRegularFile status && not (Posix.isSymbolicLink status) -> pure ()
+        | otherwise -> throwIO (RestoreTargetLockNotRegularFile target)
+    fd <- createFile lockPath 0o600
+    locked <- tryIOError (setLock fd (WriteLock, AbsoluteSeek, 0, 0))
+    case locked of
+      Left problem
+        | ioe_errno problem
+            == Just (let Errno n = eAGAIN in n)
+            || ioe_errno problem
+              == Just (let Errno n = eACCES in n) -> do
+            void (tryIOError (closeFd fd))
+            throwIO (RestoreAlreadyInProgress target)
+      Left problem -> do
+        void (tryIOError (closeFd fd))
+        throwIO problem
+      Right () -> do
+        pathStatus <- tryIOError (Posix.getSymbolicLinkStatus lockPath)
+        fdStatus <- Posix.getFdStatus fd
+        case pathStatus of
+          Right status
+            | Posix.deviceID status == Posix.deviceID fdStatus
+                && Posix.fileID status == Posix.fileID fdStatus ->
+                pure fd
+          _ -> do
+            void (tryIOError (closeFd fd))
+            acquireLock
+  releaseLock fd = do
+    void (tryIOError (removeFile lockPath))
+    void (tryIOError (closeFd fd))
 
 -- Refuse a target path whose any existing component, from the root down to
 -- the target itself, is a symbolic link: creating a missing target under

@@ -19,6 +19,8 @@ data FoldbackError
   | RestoreTargetOverlapsRepository
   | RestoreTargetNotEmpty FilePath
   | RestoreTargetNotDirectory FilePath
+  | RestoreTargetLockNotRegularFile FilePath
+  | RestoreAlreadyInProgress FilePath
   | UnsupportedFilesystemEntry FilePath
   | ConflictingObjectSizes String
   | InvalidObjectName String
@@ -65,6 +67,8 @@ renderError problem = case problem of
   RestoreTargetOverlapsRepository -> "restore target must be outside the repository"
   RestoreTargetNotEmpty p -> "restore target is not empty: " <> p
   RestoreTargetNotDirectory p -> "restore target is not a directory: " <> p
+  RestoreTargetLockNotRegularFile p -> "restore lock is not a regular file: " <> p
+  RestoreAlreadyInProgress p -> "restore already in progress: " <> p
   UnsupportedFilesystemEntry p -> "unsupported filesystem entry: " <> p
   ConflictingObjectSizes p -> "object has conflicting sizes: " <> p
   InvalidObjectName p -> "invalid object name: " <> p
