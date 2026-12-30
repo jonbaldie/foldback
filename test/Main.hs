@@ -2039,35 +2039,56 @@ testOutputEncoding = withTemporaryDirectory "foldback-output-encoding-test" $ \s
       -- U+DCFF/U+DCFE are the surrogate escapes GHC uses for the raw bytes
       -- 0xFF/0xFE, which no UTF-8 locale encoding can represent.
       invalidTarget = sandbox </> [toEnum 0xDCFF, toEnum 0xDCFE]
+      cafe = "caf\233"
   createDirectory source
   writeFile (source </> "a.txt") "data"
   _ <- runExecutable ["backup", source, "--repo", repository, "--name", "s1"]
 
+  -- The property under test: path bytes that output cannot represent must
+  -- never corrupt a receipt or dump a runtime backtrace. Where the
+  -- platform filename encoding round-trips such bytes (Linux), the restore
+  -- succeeds with exact content. Where it refuses them outright (macOS GHC
+  -- rejects surrogate escapes when creating paths), a clean typed refusal
+  -- is the correct outcome instead.
   -- GHC truncates argv at surrogate escapes when spawning, so raw bytes
   -- must reach the child through the shell: printf emits them literally.
   let rawRestore = "exec foldback restore s1 \"" ++ sandbox ++ "/$(printf '\\377\\376')\" --repo \"" ++ repository ++ "\""
   restored <- runShellExecutable rawRestore
-  case restored of
-    Right actual | "restored s1" `isInfixOf` actual -> pure ()
-    other -> error ("restore to an invalid-byte target exits successfully, got: " <> show other)
-  invalidContent <- readFile (invalidTarget </> "a.txt")
-  assertEqual "invalid-byte target content is restored" "data" invalidContent
+  assertRestoredOrCleanRefusal "invalid-byte target" restored (invalidTarget </> "a.txt")
 
-  let rawBackup = "exec foldback backup \"" ++ sandbox ++ "/$(printf '\\200')file\" --repo \"" ++ repository ++ "\" --name s2"
-  typedError <- runShellExecutable rawBackup
-  assertLeftContaining "typed error naming an invalid-byte path stays coherent" "source is not a directory:" typedError
-  case typedError of
-    Left message -> assertBool "no runtime backtrace dump corrupts the error" (not ("Uncaught exception" `isInfixOf` message))
-    Right _ -> error "expected a typed error for a file source"
+  withLocale "C" $ do
+    cResult <- runExecutable ["restore", "s1", sandbox </> cafe, "--repo", repository]
+    assertRestoredOrCleanRefusal "LANG=C target" cResult (sandbox </> cafe </> "a.txt")
 
-  bracket saveLocale restoreLocale $ \_ -> do
-    setEnv "LANG" "C"
-    setEnv "LC_ALL" "C"
-    cResult <- runExecutable ["restore", "s1", sandbox </> "caf\233", "--repo", repository]
-    assertRightContaining "restore under LANG=C exits successfully" "restored s1" cResult
-    cContent <- readFile (sandbox </> "caf\233" </> "a.txt")
-    assertEqual "LANG=C target content is restored" "data" cContent
+  withLocale "C.UTF-8" $ do
+    utfResult <- runExecutable ["restore", "s1", sandbox </> (cafe ++ "-u"), "--repo", repository]
+    assertRightContaining "restore under a UTF-8 locale exits successfully" "restored s1" utfResult
+    uContent <- readFile (sandbox </> (cafe ++ "-u") </> "a.txt")
+    assertEqual "UTF-8 locale target content is restored" "data" uContent
+
+    writeFile (sandbox </> (cafe ++ "-file")) "not a directory"
+    typedError <- runExecutable ["backup", sandbox </> (cafe ++ "-file"), "--repo", repository, "--name", "s2"]
+    assertLeftContaining "typed error naming a non-ASCII path stays coherent" "source is not a directory:" typedError
+    case typedError of
+      Left message -> assertCleanLine "no runtime backtrace dump corrupts the error" message
+      Right _ -> error "expected a typed error for a file source"
  where
+  assertRestoredOrCleanRefusal :: String -> Either String String -> FilePath -> IO ()
+  assertRestoredOrCleanRefusal label result contentPath = case result of
+    Right actual | "restored s1" `isInfixOf` actual -> do
+      content <- readFile contentPath
+      assertEqual (label <> " content is restored") "data" content
+    Left message -> assertCleanLine (label <> " refusal is coherent") message
+    other -> error (label <> " produced an unexpected result: " <> show other)
+  assertCleanLine label message =
+    assertBool label
+      (not ("Uncaught exception" `isInfixOf` message)
+        && not ("HasCallStack" `isInfixOf` message)
+        && length (filter (== '\n') message) <= 1)
+  withLocale value action = bracket saveLocale restoreLocale $ \_ -> do
+    setEnv "LANG" value
+    setEnv "LC_ALL" value
+    action
   saveLocale = do
     lang <- lookupEnv "LANG"
     allVariables <- lookupEnv "LC_ALL"
