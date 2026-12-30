@@ -625,7 +625,7 @@ validatePaths manifestEntries = void (foldM validate (Set.empty, Set.singleton "
     let path = entryPath entry
         parent = takeDirectory path
     unless (safeRelativePath path) (throwIO (UnsafeSnapshotPath path))
-    rejectNulSymlinkTarget entry
+    rejectUnusableSymlinkTarget entry
     when (Set.member path seen) (throwIO (DuplicateSnapshotPath path))
     when (hasIndexedPrefix path symlinks) (throwIO (SnapshotPathThroughSymlink path))
     when (hasIndexedPrefix path regularFiles) (throwIO (SnapshotPathThroughRegularFile path))
@@ -649,6 +649,26 @@ safeRelativePath path =
     && not (isAbsolute path)
     && normalise path == path
     && all (\part -> part /= ".." && part /= ".") (splitDirectories path)
+    && all (\part -> componentByteLength part <= maxComponentBytes) (splitDirectories path)
+
+-- POSIX NAME_MAX on the filesystems foldback targets: a longer component
+-- can never be created by restore, however the manifest was produced.
+maxComponentBytes :: Int
+maxComponentBytes = 255
+
+componentByteLength :: String -> Int
+componentByteLength = sum . map characterByteLength
+ where
+  -- GHC decodes undecodable argv/filesystem bytes into surrogate escapes
+  -- (U+DC80..U+DCFF); each stands for one byte, not a three-byte encoding.
+  characterByteLength character
+    | code >= 0xDC80 && code <= 0xDCFF = 1
+    | code < 0x80 = 1
+    | code < 0x800 = 2
+    | code < 0x10000 = 3
+    | otherwise = 4
+   where
+    code = fromEnum character
 
 -- A NUL byte cannot occur in a POSIX pathname. Backup never produces one, and
 -- restore cannot apply one, so a committed snapshot that contains one is unsafe.
@@ -656,11 +676,12 @@ containsNul :: String -> Bool
 containsNul = elem '\NUL'
 
 -- Link text is not a snapshot path: absolute targets and ".." are stored as
--- written. A NUL still cannot be applied, and the error names the target.
-rejectNulSymlinkTarget :: ManifestEntry -> IO ()
-rejectNulSymlinkTarget (SymbolicLink _ linkTarget)
-  | containsNul linkTarget = throwIO (UnsafeSnapshotPath linkTarget)
-rejectNulSymlinkTarget _ = pure ()
+-- written. An empty target or a NUL still cannot be applied (no filesystem
+-- entry can be created with empty link text), and the error names the target.
+rejectUnusableSymlinkTarget :: ManifestEntry -> IO ()
+rejectUnusableSymlinkTarget (SymbolicLink _ linkTarget)
+  | null linkTarget || containsNul linkTarget = throwIO (UnsafeSnapshotPath linkTarget)
+rejectUnusableSymlinkTarget _ = pure ()
 
 isPathPrefixOf :: FilePath -> FilePath -> Bool
 isPathPrefixOf parent child = addTrailingPathSeparator parent `isPrefixOf` child
