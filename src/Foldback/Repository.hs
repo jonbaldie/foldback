@@ -35,7 +35,7 @@ import Foldback.Algebra
 import Foldback.Error (FoldbackError (..))
 import Foldback.Staging (Staging (..), isStagingLeftover, withStagedFile)
 import Foldback.TreeScanner (scanSourceTree)
-import Foreign.C.Error (Errno (..), eNAMETOOLONG)
+import Foreign.C.Error (Errno (..), eACCES, eAGAIN, eNAMETOOLONG)
 import GHC.IO.Exception (IOException (ioe_errno))
 import Numeric (showHex)
 import System.Directory
@@ -129,15 +129,12 @@ openRepositoryWithInitialization initialize repositoryPath = do
   when initialize $ do
     createDirectoryIfMissing True (objectsDirectory repository)
     createDirectoryIfMissing True (snapshotsDirectory repository)
+    requireLayoutDirectories repositoryPath repository
     writeFileIfMissing (formatPath repository) repositoryFormat
   requireRegularFile (formatPath repository) (NotARepository repositoryPath) RepositoryFormatNotRegularFile
   format <- readStrictFile (formatPath repository)
   unless (format == repositoryFormat) (throwIO UnsupportedRepositoryFormat)
-  -- Repository operations list these directories directly, so a handle must
-  -- never be issued for a layout that is missing either of them.
-  objectsExist <- doesDirectoryExist (objectsDirectory repository)
-  snapshotsExist <- doesDirectoryExist (snapshotsDirectory repository)
-  unless (objectsExist && snapshotsExist) (throwIO (NotARepository repositoryPath))
+  requireLayoutDirectories repositoryPath repository
   pure repository
 
 repositoryAt :: FilePath -> Repository
@@ -214,7 +211,15 @@ restore repository name unnormalisedTarget = do
   ensureDisjoint RestoreTargetOverlapsRepository (repositoryRoot repository) target
   snapshot <- loadCommittedSnapshot repository name
   prepareTarget target
-  void (foldM (restoreEntry repository target) Set.empty (snapshotEntries snapshot))
+  -- Concurrent restores race the empty check inside prepareTarget: two
+  -- processes can both observe an empty target and then interleave writes,
+  -- producing a tree equal to neither snapshot while both report success.
+  -- Serialize on an exclusive lock on the target and re-check
+  -- emptiness under the lock, so exactly one restore writes and later
+  -- waiters refuse the now-populated target.
+  withTargetLock target $ do
+    requireEmptyTarget target
+    void (foldM (restoreEntry repository target) Set.empty (snapshotEntries snapshot))
 
 -- The read side of a committed snapshot: name validation, manifest reading,
 -- digest cross-checks, and structural coherence all happen here and nowhere
@@ -559,6 +564,23 @@ nodeStatus path = do
     Left err -> ioError err
     Right status -> pure (Just status)
 
+-- Repository operations list and write through these directories directly,
+-- so a handle must never be issued for a layout that is missing either of
+-- them or delegates storage outside the repository through a symlink.
+requireLayoutDirectories :: FilePath -> Repository -> IO ()
+requireLayoutDirectories repositoryPath repository = do
+  requireLayoutDirectory repositoryPath (objectsDirectory repository)
+  requireLayoutDirectory repositoryPath (snapshotsDirectory repository)
+
+requireLayoutDirectory :: FilePath -> FilePath -> IO ()
+requireLayoutDirectory repositoryPath path = do
+  status <- nodeStatus path
+  case status of
+    Nothing -> throwIO (NotARepository repositoryPath)
+    Just fileStatus
+      | Posix.isDirectory fileStatus -> pure ()
+      | otherwise -> throwIO (RepositoryLayoutNotDirectory path)
+
 requireRegularFile :: FilePath -> FoldbackError -> FoldbackError -> IO ()
 requireRegularFile path missing invalid = do
   status <- nodeStatus path
@@ -626,7 +648,7 @@ validatePaths manifestEntries = void (foldM validate (Set.empty, Set.singleton "
     let path = entryPath entry
         parent = takeDirectory path
     unless (safeRelativePath path) (throwIO (UnsafeSnapshotPath path))
-    rejectNulSymlinkTarget entry
+    rejectUnusableSymlinkTarget entry
     when (Set.member path seen) (throwIO (DuplicateSnapshotPath path))
     when (hasIndexedPrefix path symlinks) (throwIO (SnapshotPathThroughSymlink path))
     when (hasIndexedPrefix path regularFiles) (throwIO (SnapshotPathThroughRegularFile path))
@@ -650,6 +672,26 @@ safeRelativePath path =
     && not (isAbsolute path)
     && normalise path == path
     && all (\part -> part /= ".." && part /= ".") (splitDirectories path)
+    && all (\part -> componentByteLength part <= maxComponentBytes) (splitDirectories path)
+
+-- POSIX NAME_MAX on the filesystems foldback targets: a longer component
+-- can never be created by restore, however the manifest was produced.
+maxComponentBytes :: Int
+maxComponentBytes = 255
+
+componentByteLength :: String -> Int
+componentByteLength = sum . map characterByteLength
+ where
+  -- GHC decodes undecodable argv/filesystem bytes into surrogate escapes
+  -- (U+DC80..U+DCFF); each stands for one byte, not a three-byte encoding.
+  characterByteLength character
+    | code >= 0xDC80 && code <= 0xDCFF = 1
+    | code < 0x80 = 1
+    | code < 0x800 = 2
+    | code < 0x10000 = 3
+    | otherwise = 4
+   where
+    code = fromEnum character
 
 -- A NUL byte cannot occur in a POSIX pathname. Backup never produces one, and
 -- restore cannot apply one, so a committed snapshot that contains one is unsafe.
@@ -657,11 +699,12 @@ containsNul :: String -> Bool
 containsNul = elem '\NUL'
 
 -- Link text is not a snapshot path: absolute targets and ".." are stored as
--- written. A NUL still cannot be applied, and the error names the target.
-rejectNulSymlinkTarget :: ManifestEntry -> IO ()
-rejectNulSymlinkTarget (SymbolicLink _ linkTarget)
-  | containsNul linkTarget = throwIO (UnsafeSnapshotPath linkTarget)
-rejectNulSymlinkTarget _ = pure ()
+-- written. An empty target or a NUL still cannot be applied (no filesystem
+-- entry can be created with empty link text), and the error names the target.
+rejectUnusableSymlinkTarget :: ManifestEntry -> IO ()
+rejectUnusableSymlinkTarget (SymbolicLink _ linkTarget)
+  | null linkTarget || containsNul linkTarget = throwIO (UnsafeSnapshotPath linkTarget)
+rejectUnusableSymlinkTarget _ = pure ()
 
 isPathPrefixOf :: FilePath -> FilePath -> Bool
 isPathPrefixOf parent child = addTrailingPathSeparator parent `isPrefixOf` child
@@ -701,11 +744,99 @@ prepareTarget unnormalisedTarget = do
   -- directory this command may write through.
   targetStatus <- tryIOError (Posix.getSymbolicLinkStatus target)
   case targetStatus of
-    Right status | Posix.isDirectory status -> do
-      contents <- listDirectory target
-      unless (null contents) (throwIO (RestoreTargetNotEmpty target))
+    Right status | Posix.isDirectory status -> requireEmptyTarget target
     Right _ -> throwIO (RestoreTargetNotDirectory target)
-    Left _ -> createDirectoryIfMissing True target
+    Left err
+      | isDoesNotExistError err -> createRestoreTarget target
+      | otherwise -> rejectUnusableTarget target
+
+createRestoreTarget :: FilePath -> IO ()
+createRestoreTarget target = do
+  result <- tryIOError (createDirectoryIfMissing True target)
+  case result of
+    Right () -> pure ()
+    Left _ -> rejectUnusableTarget target
+
+-- The target cannot be created or inspected. Classify by the first existing
+-- prefix: a non-directory ancestor (which makes the lstat fail with ENOTDIR)
+-- is reported like a non-directory target, and any other failure (such as a
+-- permission error) is a typed refusal rather than a raw IOException.
+rejectUnusableTarget :: FilePath -> IO ()
+rejectUnusableTarget target = go (pathPrefixes target)
+ where
+  go [] = throwIO (RestoreTargetUnavailable target)
+  go (prefix : rest) = do
+    result <- tryIOError (Posix.getSymbolicLinkStatus prefix)
+    case result of
+      Right status
+        | Posix.isDirectory status -> go rest
+        | otherwise -> throwIO (RestoreTargetNotDirectory target)
+      Left err
+        | isDoesNotExistError err -> go rest
+        | otherwise -> throwIO (RestoreTargetUnavailable target)
+
+requireEmptyTarget :: FilePath -> IO ()
+requireEmptyTarget target = do
+  contents <- listDirectory target
+  -- A previous restore killed mid-flight leaves its lock file behind; it is
+  -- ours, not user content, so it never makes the target "not empty".
+  unless (null [name | name <- contents, name /= restoreLockName]) (throwIO (RestoreTargetNotEmpty target))
+
+-- The restore lock lives inside the target directory: the parent need not
+-- stay writable, aliased spellings of the target share one lock, and the
+-- file is removed on release so a completed restore leaves no artifact.
+restoreLockName :: String
+restoreLockName = ".foldback-restore.lock"
+
+-- Hold an exclusive lock for the duration of a restore. A concurrent
+-- restore fails fast with RestoreAlreadyInProgress (or, if it arrives after
+-- the holder finished, refuses the populated target under the lock).
+-- lock file on release, a waiter can wake up holding a lock on an unlinked
+-- inode while a newcomer locks a fresh file at the same path; after
+-- acquiring, verify the path still names our inode and retry if a previous
+-- holder released in between, so exclusion never splits across generations.
+withTargetLock :: FilePath -> IO a -> IO a
+withTargetLock target action =
+  bracket acquireLock releaseLock (const action)
+ where
+  lockPath = target </> restoreLockName
+  acquireLock = do
+    -- createFile follows symlinks and truncates its target, so refuse a
+    -- planted non-regular lock path first (the same lstat pattern as the
+    -- snapshot reservation lock).
+    statusResult <- tryIOError (Posix.getSymbolicLinkStatus lockPath)
+    case statusResult of
+      Left _ -> pure ()
+      Right status
+        | Posix.isRegularFile status && not (Posix.isSymbolicLink status) -> pure ()
+        | otherwise -> throwIO (RestoreTargetLockNotRegularFile target)
+    fd <- createFile lockPath 0o600
+    locked <- tryIOError (setLock fd (WriteLock, AbsoluteSeek, 0, 0))
+    case locked of
+      Left problem
+        | ioe_errno problem
+            == Just (let Errno n = eAGAIN in n)
+            || ioe_errno problem
+              == Just (let Errno n = eACCES in n) -> do
+            void (tryIOError (closeFd fd))
+            throwIO (RestoreAlreadyInProgress target)
+      Left problem -> do
+        void (tryIOError (closeFd fd))
+        throwIO problem
+      Right () -> do
+        pathStatus <- tryIOError (Posix.getSymbolicLinkStatus lockPath)
+        fdStatus <- Posix.getFdStatus fd
+        case pathStatus of
+          Right status
+            | Posix.deviceID status == Posix.deviceID fdStatus
+                && Posix.fileID status == Posix.fileID fdStatus ->
+                pure fd
+          _ -> do
+            void (tryIOError (closeFd fd))
+            acquireLock
+  releaseLock fd = do
+    void (tryIOError (removeFile lockPath))
+    void (tryIOError (closeFd fd))
 
 -- Refuse a target path whose any existing component, from the root down to
 -- the target itself, is a symbolic link: creating a missing target under

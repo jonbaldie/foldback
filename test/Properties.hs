@@ -257,8 +257,9 @@ genPiece budget index = do
       pure (PFile name size digest, index + 1)
     _ -> do
       -- Coherent snapshots are restorable. A NUL target is not a POSIX
-      -- pathname and snapshot validation rejects it, so it is not generated.
-      target <- resize 8 (listOf (arbitrary `suchThat` (/= toEnum 0)))
+      -- pathname and an empty target cannot be created, so neither is
+      -- generated: snapshot validation rejects both.
+      target <- resize 8 (listOf1 (arbitrary `suchThat` (/= toEnum 0)))
       pure (PLink name target, index + 1)
 
 flattenPieceTree :: Piece -> Gen [ManifestEntry]

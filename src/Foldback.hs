@@ -83,19 +83,21 @@ execute Version = pure ("foldback " <> showVersion version <> "\n")
 parseCommand :: [String] -> Either String Command
 parseCommand ("backup" : arguments) = do
   (positionals, repository, requestedName) <- parseArguments True arguments
-  source <- exactlyOne "backup requires one SOURCE" positionals
+  source <- exactlyOne "backup requires one SOURCE" "backup accepts only one SOURCE" positionals
   repo <- requireRepository repository
   pure (Backup repo source requestedName)
 parseCommand ("restore" : arguments) = do
   (positionals, repository, _) <- parseArguments False arguments
   case positionals of
     [snapshot, target] -> Restore <$> requireRepository repository <*> pure snapshot <*> pure target
-    _ -> Left "restore requires SNAPSHOT and TARGET"
+    [_] -> Left "restore requires SNAPSHOT and TARGET"
+    _:_:_:_ -> Left "restore accepts only SNAPSHOT and TARGET"
+    [] -> Left "restore requires SNAPSHOT and TARGET"
 parseCommand ("list" : arguments) = parseRepositoryCommand List arguments
 parseCommand ("verify" : arguments) = parseRepositoryCommand Verify arguments
-parseCommand ["--help"] = Right Help
-parseCommand ["-h"] = Right Help
-parseCommand ["--version"] = Right Version
+parseCommand ("--help" : _) = Right Help
+parseCommand ("-h" : _) = Right Help
+parseCommand ("--version" : _) = Right Version
 parseCommand [] = Left usage
 parseCommand _ = Left usage
 
@@ -113,6 +115,8 @@ parseArguments :: Bool -> [String] -> Either String ([String], Maybe FilePath, M
 parseArguments allowName = go [] Nothing Nothing
  where
   go positionals repository requestedName [] = Right (reverse positionals, repository, requestedName)
+  go positionals repository requestedName ("--" : rest) =
+    Right (reverse positionals ++ rest, repository, requestedName)
   go _ Nothing _ ("--repo" : value : _)
     | take 1 value == "-" = Left "--repo requires a value"
   go positionals Nothing requestedName ("--repo" : value : rest) =
@@ -133,9 +137,10 @@ parseArguments allowName = go [] Nothing Nothing
   go positionals repository requestedName (value : rest) =
     go (value : positionals) repository requestedName rest
 
-exactlyOne :: String -> [a] -> Either String a
-exactlyOne _ [value] = Right value
-exactlyOne problem _ = Left problem
+exactlyOne :: String -> String -> [a] -> Either String a
+exactlyOne _ _ [value] = Right value
+exactlyOne _ tooMany (_:_:_) = Left tooMany
+exactlyOne missing _ [] = Left missing
 
 requireRepository :: Maybe FilePath -> Either String FilePath
 requireRepository Nothing = Left "--repo is required"
@@ -150,4 +155,5 @@ usage = unlines
   , "  foldback restore SNAPSHOT TARGET --repo REPOSITORY"
   , "  foldback list --repo REPOSITORY"
   , "  foldback verify --repo REPOSITORY"
+  , "  use -- before a positional argument that begins with -"
   ]
