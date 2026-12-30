@@ -349,14 +349,29 @@ generatedSnapshotName :: IO String
 generatedSnapshotName = formatTime defaultTimeLocale "%Y%m%dT%H%M%S%qZ" <$> getCurrentTime
 
 validateSnapshotName :: String -> IO ()
-validateSnapshotName name =
+validateSnapshotName name = do
   unless valid (throwIO InvalidSnapshotName)
+  -- The read side meets names no creation path would emit. A name longer
+  -- than a filesystem component cannot be looked up at all, so classify it
+  -- here instead of letting the manifest lstat fail with ENAMETOOLONG.
+  when (nameByteLength name > 255) (throwIO SnapshotNameTooLong)
  where
   valid =
     not (null name)
       && name /= "."
       && name /= ".."
       && all (\character -> isAlphaNum character || character `elem` ("._-" :: String)) name
+  -- Encoded byte length, matching the creation-side filesystem probe for
+  -- non-ASCII names; surrogate escapes stand for single undecodable bytes.
+  nameByteLength = sum . map characterByteLength
+  characterByteLength character
+    | code >= 0xDC80 && code <= 0xDCFF = 1
+    | code < 0x80 = 1
+    | code < 0x800 = 2
+    | code < 0x10000 = 3
+    | otherwise = 4
+   where
+    code = fromEnum character
 
 withSnapshotNameReservation :: FilePath -> String -> IO a -> IO a
 withSnapshotNameReservation snapshotPath name action =
