@@ -96,6 +96,7 @@ tests =
   , ("reject optionlike name value", testRejectsOptionlikeNameValue)
   , ("reject symlink restore targets", testRejectsSymlinkRestoreTarget)
   , ("reject symlink restore target ancestors", testRejectsSymlinkAncestorRestoreTarget)
+  , ("reject restore target beneath a regular file", testRejectsRestoreTargetBeneathRegularFile)
   , ("reject empty restore target", testRejectsEmptyRestoreTarget)
   , ("validate empty restore target before repository and snapshot checks", testValidatesEmptyRestoreTargetFirst)
   , ("reject empty repository path", testRejectsEmptyRepositoryPath)
@@ -162,6 +163,7 @@ testTypedErrors = withTemporaryDirectory "foldback-typed-errors" $ \sandbox -> d
         , (RestoreTargetOverlapsRepository, "restore target must be outside the repository")
         , (RestoreTargetNotEmpty "example", "restore target is not empty: example")
         , (RestoreTargetNotDirectory "example", "restore target is not a directory: example")
+        , (RestoreTargetUnavailable "example", "restore target is unavailable: example")
         , (UnsupportedFilesystemEntry "example", "unsupported filesystem entry: example")
         , (ConflictingObjectSizes "example", "object has conflicting sizes: example")
         , (InvalidObjectName "example", "invalid object name: example")
@@ -1182,6 +1184,35 @@ testRejectsSymlinkAncestorRestoreTarget = withTemporaryDirectory "foldback-symli
   assertRightContaining "restore beneath a real ancestor still works" "restored s1" realResult
   restoredContent <- readFile (sandbox </> "real-parent" </> "new-target" </> "a.txt")
   assertEqual "restored content beneath a real ancestor" "data" restoredContent
+
+testRejectsRestoreTargetBeneathRegularFile :: IO ()
+testRejectsRestoreTargetBeneathRegularFile = withTemporaryDirectory "foldback-target-beneath-file-test" $ \sandbox -> do
+  let source = sandbox </> "source"
+      repository = sandbox </> "repository"
+      blocker = sandbox </> "blocker"
+  createDirectory source
+  writeFile (source </> "a.txt") "data"
+  _ <- runExecutable ["backup", source, "--repo", repository, "--name", "s1"]
+  writeFile blocker "not a directory"
+
+  beneathResult <- runExecutable ["restore", "s1", blocker </> "sub", "--repo", repository]
+  assertLeftContaining
+    "restore beneath a regular file is a typed refusal"
+    ("restore target is not a directory: " <> blocker </> "sub")
+    beneathResult
+  blockerContent <- readFile blocker
+  assertEqual "the regular file ancestor is untouched" "not a directory" blockerContent
+  beneathExists <- doesPathExist (blocker </> "sub")
+  assertEqual "nothing was created beneath the regular file" False beneathExists
+
+  itselfResult <- runExecutable ["restore", "s1", blocker, "--repo", repository]
+  assertLeftContaining
+    "restore onto a regular file stays a typed refusal"
+    ("restore target is not a directory: " <> blocker)
+    itselfResult
+
+  nestedResult <- runExecutable ["restore", "s1", sandbox </> "p" </> "q" </> "out", "--repo", repository]
+  assertRightContaining "missing target under missing parents is still created" "restored s1" nestedResult
 
 testRejectsEmptyRestoreTarget :: IO ()
 testRejectsEmptyRestoreTarget = withTemporaryDirectory "foldback-empty-target-test" $ \sandbox -> do
