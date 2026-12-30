@@ -114,6 +114,7 @@ tests =
   , ("reject unrelated invalid artifacts", testRejectsUnrelatedInvalidArtifacts)
   , ("atomic digest sidecar staging", testDigestSidecarAtomicStaging)
   , ("concurrent same snapshot name", testConcurrentSameSnapshotName)
+  , ("concurrent restores to one target", testConcurrentRestores)
   , ("reject symlink traversal order independent", testRejectsSymlinkTraversalOrderIndependent)
   , ("reject incoherent directory trees", testRejectsIncoherentDirectoryTrees)
   , ("validate deep paths and ancestor precedence", testDeepPaths)
@@ -1665,6 +1666,53 @@ testDigestSidecarAtomicStaging = withTemporaryDirectory "foldback-staging-test" 
 
   entriesAfterUpdate <- listDirectory snapshotsDir
   assertEqual "no staging temp files remain after atomic update" ([] :: [String]) (filter isStagingLeftover entriesAfterUpdate)
+
+testConcurrentRestores :: IO ()
+testConcurrentRestores = withTemporaryDirectory "foldback-concurrent-restore-test" $ \sandbox ->
+  forM_ [1 .. 5 :: Int] $ \attempt -> do
+    let caseDir = sandbox </> ("case-" <> show attempt)
+        sourceA = caseDir </> "source-a"
+        sourceB = caseDir </> "source-b"
+        repository = caseDir </> "repository"
+        target = caseDir </> "restored"
+        fileNames = ["file-" <> show index | index <- [1 .. 40 :: Int]]
+    createDirectoryIfMissing True sourceA
+    createDirectoryIfMissing True sourceB
+    forM_ fileNames $ \fileName -> do
+      writeFile (sourceA </> fileName) ("alpha-" <> fileName)
+      writeFile (sourceB </> fileName) ("bravo-" <> fileName)
+    backupA <- runExecutable ["backup", sourceA, "--repo", repository, "--name", "snap-a"]
+    assertRightContaining "fixture backup A" "snapshot snap-a:" backupA
+    backupB <- runExecutable ["backup", sourceB, "--repo", repository, "--name", "snap-b"]
+    assertRightContaining "fixture backup B" "snapshot snap-b:" backupB
+
+    resultAVar <- newEmptyMVar
+    resultBVar <- newEmptyMVar
+    _ <- forkIO (runExecutable ["restore", "snap-a", target, "--repo", repository] >>= putMVar resultAVar)
+    _ <- forkIO (runExecutable ["restore", "snap-b", target, "--repo", repository] >>= putMVar resultBVar)
+    resultA <- takeMVar resultAVar
+    resultB <- takeMVar resultBVar
+
+    let successes = [output | Right output <- [resultA, resultB]]
+        failures = [message | Left message <- [resultA, resultB]]
+    assertEqual "exactly one concurrent restore succeeds" (1 :: Int) (length successes)
+    assertEqual "exactly one concurrent restore fails" (1 :: Int) (length failures)
+    case failures of
+      [message] ->
+        assertBool
+          ("loser must report a non-empty target or a restore in progress, got: " <> message)
+          (("restore target is not empty:" `isInfixOf` message)
+            || ("restore already in progress:" `isInfixOf` message))
+      _ -> error "expected one losing restore failure"
+    let winnerPrefix = case (resultA, resultB) of
+          (Right _, Left _) -> "alpha-"
+          (Left _, Right _) -> "bravo-"
+          _ -> error "expected one winning restore"
+    restoredNames <- listDirectory target
+    assertEqual "restored tree holds exactly the snapshot files" (sort fileNames) (sort restoredNames)
+    forM_ fileNames $ \fileName -> do
+      content <- readFile (target </> fileName)
+      assertEqual ("restored content belongs to the winning snapshot: " <> fileName) (winnerPrefix <> fileName) content
 
 testConcurrentSameSnapshotName :: IO ()
 testConcurrentSameSnapshotName = withTemporaryDirectory "foldback-concurrent-name-test" $ \sandbox ->
