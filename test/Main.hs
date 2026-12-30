@@ -51,6 +51,7 @@ import System.Directory
   , renameFile
   , setCurrentDirectory
   )
+import System.Environment (lookupEnv, setEnv, unsetEnv)
 import System.Exit (ExitCode (..), exitFailure)
 import System.FilePath ((</>), takeDirectory, takeFileName)
 import System.IO (IOMode (WriteMode), hClose, hPutStr, openTempFile, withBinaryFile)
@@ -119,6 +120,7 @@ tests =
   , ("reject trailing-slash snapshot paths", testRejectsTrailingSlashSnapshotPaths)
   , ("path validation scales subquadratically", testPathValidationScalesSubquadratically)
   , ("help", testHelp)
+  , ("output survives non-representable path bytes", testOutputEncoding)
   , ("property tests", propertyTests)
   ]
 
@@ -2030,9 +2032,62 @@ testHelp = do
   helpResult <- runExecutable ["--help"]
   assertRightContaining "help explains backup usage" "foldback backup SOURCE" helpResult
 
+testOutputEncoding :: IO ()
+testOutputEncoding = withTemporaryDirectory "foldback-output-encoding-test" $ \sandbox -> do
+  let source = sandbox </> "source"
+      repository = sandbox </> "repository"
+      -- U+DCFF/U+DCFE are the surrogate escapes GHC uses for the raw bytes
+      -- 0xFF/0xFE, which no UTF-8 locale encoding can represent.
+      invalidTarget = sandbox </> [toEnum 0xDCFF, toEnum 0xDCFE]
+  createDirectory source
+  writeFile (source </> "a.txt") "data"
+  _ <- runExecutable ["backup", source, "--repo", repository, "--name", "s1"]
+
+  -- GHC truncates argv at surrogate escapes when spawning, so raw bytes
+  -- must reach the child through the shell: printf emits them literally.
+  let rawRestore = "exec foldback restore s1 \"" ++ sandbox ++ "/$(printf '\\377\\376')\" --repo \"" ++ repository ++ "\""
+  restored <- runShellExecutable rawRestore
+  assertRightContaining "restore to an invalid-byte target exits successfully" "restored s1" restored
+  invalidContent <- readFile (invalidTarget </> "a.txt")
+  assertEqual "invalid-byte target content is restored" "data" invalidContent
+
+  let rawBackup = "exec foldback backup \"" ++ sandbox ++ "/$(printf '\\200')file\" --repo \"" ++ repository ++ "\" --name s2"
+  typedError <- runShellExecutable rawBackup
+  assertLeftContaining "typed error naming an invalid-byte path stays coherent" "source is not a directory:" typedError
+  case typedError of
+    Left message -> assertBool "no runtime backtrace dump corrupts the error" (not ("Uncaught exception" `isInfixOf` message))
+    Right _ -> error "expected a typed error for a file source"
+
+  bracket saveLocale restoreLocale $ \_ -> do
+    setEnv "LANG" "C"
+    setEnv "LC_ALL" "C"
+    cResult <- runExecutable ["restore", "s1", sandbox </> "caf\233", "--repo", repository]
+    assertRightContaining "restore under LANG=C exits successfully" "restored s1" cResult
+    cContent <- readFile (sandbox </> "caf\233" </> "a.txt")
+    assertEqual "LANG=C target content is restored" "data" cContent
+ where
+  saveLocale = do
+    lang <- lookupEnv "LANG"
+    allVariables <- lookupEnv "LC_ALL"
+    pure (lang, allVariables)
+  restoreLocale (lang, allVariables) = do
+    case lang of
+      Nothing -> unsetEnv "LANG"
+      Just value -> setEnv "LANG" value
+    case allVariables of
+      Nothing -> unsetEnv "LC_ALL"
+      Just value -> setEnv "LC_ALL" value
+
 runExecutable :: [String] -> IO (Either String String)
 runExecutable arguments = do
   (exitCode, standardOutput, standardError) <- readProcessWithExitCode "foldback" arguments ""
+  pure $ case exitCode of
+    ExitSuccess -> Right standardOutput
+    ExitFailure _ -> Left standardError
+
+runShellExecutable :: String -> IO (Either String String)
+runShellExecutable script = do
+  (exitCode, standardOutput, standardError) <- readProcessWithExitCode "sh" ["-c", script] ""
   pure $ case exitCode of
     ExitSuccess -> Right standardOutput
     ExitFailure _ -> Left standardError
