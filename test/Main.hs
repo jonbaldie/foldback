@@ -117,6 +117,7 @@ tests =
   , ("atomic digest sidecar staging", testDigestSidecarAtomicStaging)
   , ("concurrent same snapshot name", testConcurrentSameSnapshotName)
   , ("concurrent restores to one target", testConcurrentRestores)
+  , ("restore preserves lock-named files", testLockName)
   , ("reject symlink traversal order independent", testRejectsSymlinkTraversalOrderIndependent)
   , ("reject incoherent directory trees", testRejectsIncoherentDirectoryTrees)
   , ("validate deep paths and ancestor precedence", testDeepPaths)
@@ -1673,6 +1674,23 @@ testDigestSidecarAtomicStaging = withTemporaryDirectory "foldback-staging-test" 
 
   entriesAfterUpdate <- listDirectory snapshotsDir
   assertEqual "no staging temp files remain after atomic update" ([] :: [String]) (filter isStagingLeftover entriesAfterUpdate)
+
+testLockName :: IO ()
+testLockName = withTemporaryDirectory "foldback-lock-name" $ \sandbox -> do
+  let source = sandbox </> "source"
+      target = sandbox </> "target"
+      name = ".foldback-restore.lock"
+      repo = ["--repo", sandbox </> "repo"]
+  createDirectory source
+  writeFile (source </> name) "snapshot"
+  runExecutable (["backup", source, "--name", "one"] <> repo) >>= assertRightContaining "backup" "snapshot one:"
+  createDirectory target
+  writeFile (target </> name) "existing"
+  runExecutable (["restore", "one", target] <> repo) >>= assertLeftContaining "protect existing file" "restore target is not empty:"
+  readFile (target </> name) >>= assertEqual "existing bytes" "existing"
+  let fresh = sandbox </> "fresh"
+  runExecutable (["restore", "one", fresh] <> repo) >>= assertRightContaining "restore" "restored one"
+  readFile (fresh </> name) >>= assertEqual "snapshot bytes" "snapshot"
 
 testConcurrentRestores :: IO ()
 testConcurrentRestores = withTemporaryDirectory "foldback-concurrent-restore-test" $ \sandbox ->
