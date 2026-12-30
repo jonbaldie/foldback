@@ -20,7 +20,6 @@ data FoldbackError
   | RestoreTargetOverlapsRepository
   | RestoreTargetNotEmpty FilePath
   | RestoreTargetNotDirectory FilePath
-  | RestoreTargetLockNotRegularFile FilePath
   | RestoreAlreadyInProgress FilePath
   | RestoreTargetUnavailable FilePath
   | UnsupportedFilesystemEntry FilePath
@@ -70,7 +69,6 @@ renderError problem = case problem of
   RestoreTargetOverlapsRepository -> "restore target must be outside the repository"
   RestoreTargetNotEmpty p -> "restore target is not empty: " <> p
   RestoreTargetNotDirectory p -> "restore target is not a directory: " <> p
-  RestoreTargetLockNotRegularFile p -> "restore lock is not a regular file: " <> p
   RestoreAlreadyInProgress p -> "restore already in progress: " <> p
   RestoreTargetUnavailable p -> "restore target is unavailable: " <> p
   UnsupportedFilesystemEntry p -> "unsupported filesystem entry: " <> p
