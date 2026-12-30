@@ -52,6 +52,7 @@ import System.Directory
   , setCurrentDirectory
   )
 import System.Environment (lookupEnv, setEnv, unsetEnv)
+import System.Info (os)
 import System.Exit (ExitCode (..), exitFailure)
 import System.FilePath ((</>), takeDirectory, takeFileName)
 import System.IO (IOMode (WriteMode), hClose, hPutStr, openTempFile, withBinaryFile)
@@ -2300,7 +2301,8 @@ testOutputEncoding = withTemporaryDirectory "foldback-output-encoding-test" $ \s
     Right actual | "restored s1" `isInfixOf` actual -> do
       content <- readFile contentPath
       assertEqual (label <> " content is restored") "data" content
-    Left message -> assertCleanLine (label <> " refusal is coherent") message
+    Left message | os == "darwin" && label == "invalid-byte target" ->
+      assertEqual "exact typed refusal" ("restore target is unavailable: " <> (takeDirectory (takeDirectory contentPath) </> "??\n")) message
     other -> error (label <> " produced an unexpected result: " <> show other)
   assertCleanLine label message =
     assertBool label
