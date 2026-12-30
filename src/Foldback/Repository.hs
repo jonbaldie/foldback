@@ -129,15 +129,12 @@ openRepositoryWithInitialization initialize repositoryPath = do
   when initialize $ do
     createDirectoryIfMissing True (objectsDirectory repository)
     createDirectoryIfMissing True (snapshotsDirectory repository)
+    requireLayoutDirectories repositoryPath repository
     writeFileIfMissing (formatPath repository) repositoryFormat
   requireRegularFile (formatPath repository) (NotARepository repositoryPath) RepositoryFormatNotRegularFile
   format <- readStrictFile (formatPath repository)
   unless (format == repositoryFormat) (throwIO UnsupportedRepositoryFormat)
-  -- Repository operations list these directories directly, so a handle must
-  -- never be issued for a layout that is missing either of them.
-  objectsExist <- doesDirectoryExist (objectsDirectory repository)
-  snapshotsExist <- doesDirectoryExist (snapshotsDirectory repository)
-  unless (objectsExist && snapshotsExist) (throwIO (NotARepository repositoryPath))
+  requireLayoutDirectories repositoryPath repository
   pure repository
 
 repositoryAt :: FilePath -> Repository
@@ -543,6 +540,23 @@ nodeStatus path = do
     Left err | isDoesNotExistError err -> pure Nothing
     Left err -> ioError err
     Right status -> pure (Just status)
+
+-- Repository operations list and write through these directories directly,
+-- so a handle must never be issued for a layout that is missing either of
+-- them or delegates storage outside the repository through a symlink.
+requireLayoutDirectories :: FilePath -> Repository -> IO ()
+requireLayoutDirectories repositoryPath repository = do
+  requireLayoutDirectory repositoryPath (objectsDirectory repository)
+  requireLayoutDirectory repositoryPath (snapshotsDirectory repository)
+
+requireLayoutDirectory :: FilePath -> FilePath -> IO ()
+requireLayoutDirectory repositoryPath path = do
+  status <- nodeStatus path
+  case status of
+    Nothing -> throwIO (NotARepository repositoryPath)
+    Just fileStatus
+      | Posix.isDirectory fileStatus -> pure ()
+      | otherwise -> throwIO (RepositoryLayoutNotDirectory path)
 
 requireRegularFile :: FilePath -> FoldbackError -> FoldbackError -> IO ()
 requireRegularFile path missing invalid = do
