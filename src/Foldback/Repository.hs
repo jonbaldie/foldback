@@ -228,7 +228,12 @@ restore repository name unnormalisedTarget = do
 loadCommittedSnapshot :: Repository -> String -> IO Snapshot
 loadCommittedSnapshot repository name = do
   validateSnapshotName name
-  snapshot <- readNamedSnapshot repository name
+  -- Use the actual filesystem limit, including for the digest sidecar.
+  result <- tryIOError (readNamedSnapshot repository name)
+  snapshot <- case result of
+    Left err | fmap Errno (ioe_errno err) == Just eNAMETOOLONG -> throwIO SnapshotNameTooLong
+    Left err -> throwIO err
+    Right value -> pure value
   validateSnapshot snapshot
   pure snapshot
 

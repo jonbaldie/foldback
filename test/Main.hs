@@ -1109,6 +1109,10 @@ testRejectsOverlongSnapshotName = withTemporaryDirectory "foldback-long-name" $ 
   let fitting = replicate 247 'a'
   accepted <- runExecutable ["backup", source, "--repo", repository, "--name", fitting]
   assertRightContaining "boundary name commits" ("snapshot " <> fitting) accepted
+  tooLongRead <- runExecutable ["restore", replicate 300 'a', sandbox </> "too-long-out", "--repo", repository]
+  assertLeftContaining "overlong read-side name is a typed error" "snapshot name is too long" tooLongRead
+  missingAtLimit <- runExecutable ["restore", replicate 255 'a', sandbox </> "missing-out", "--repo", repository]
+  assertLeftContaining "255-byte missing name still reports absence" "snapshot does not exist:" missingAtLimit
   beforeSnapshots <- listDirectory (repository </> "snapshots")
   beforeObjects <- listDirectory (repository </> "objects")
   writeFile (source </> "new-file") "new content"
