@@ -228,7 +228,12 @@ restore repository name unnormalisedTarget = do
 loadCommittedSnapshot :: Repository -> String -> IO Snapshot
 loadCommittedSnapshot repository name = do
   validateSnapshotName name
-  snapshot <- readNamedSnapshot repository name
+  -- Use the actual filesystem limit, including for the digest sidecar.
+  result <- tryIOError (readNamedSnapshot repository name)
+  snapshot <- case result of
+    Left err | fmap Errno (ioe_errno err) == Just eNAMETOOLONG -> throwIO SnapshotNameTooLong
+    Left err -> throwIO err
+    Right value -> pure value
   validateSnapshot snapshot
   pure snapshot
 
@@ -354,29 +359,14 @@ generatedSnapshotName :: IO String
 generatedSnapshotName = formatTime defaultTimeLocale "%Y%m%dT%H%M%S%qZ" <$> getCurrentTime
 
 validateSnapshotName :: String -> IO ()
-validateSnapshotName name = do
+validateSnapshotName name =
   unless valid (throwIO InvalidSnapshotName)
-  -- The read side meets names no creation path would emit. A name longer
-  -- than a filesystem component cannot be looked up at all, so classify it
-  -- here instead of letting the manifest lstat fail with ENAMETOOLONG.
-  when (nameByteLength name > 255) (throwIO SnapshotNameTooLong)
  where
   valid =
     not (null name)
       && name /= "."
       && name /= ".."
       && all (\character -> isAlphaNum character || character `elem` ("._-" :: String)) name
-  -- Encoded byte length, matching the creation-side filesystem probe for
-  -- non-ASCII names; surrogate escapes stand for single undecodable bytes.
-  nameByteLength = sum . map characterByteLength
-  characterByteLength character
-    | code >= 0xDC80 && code <= 0xDCFF = 1
-    | code < 0x80 = 1
-    | code < 0x800 = 2
-    | code < 0x10000 = 3
-    | otherwise = 4
-   where
-    code = fromEnum character
 
 withSnapshotNameReservation :: FilePath -> String -> IO a -> IO a
 withSnapshotNameReservation snapshotPath name action =
