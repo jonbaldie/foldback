@@ -206,7 +206,10 @@ testTypedErrors = withTemporaryDirectory "foldback-typed-errors" $ \sandbox -> d
         , (["list", "--repo", "a", "--repo", "b"], "--repo may only be supplied once")
         , (["list", "--name", "x"], "--name is only valid for backup")
         , (["backup"], "backup requires one SOURCE")
+        , (["backup", "a", "b", "--repo", repository], "backup accepts only one SOURCE")
         , (["restore"], "restore requires SNAPSHOT and TARGET")
+        , (["restore", "only-one", "--repo", repository], "restore requires SNAPSHOT and TARGET")
+        , (["restore", "a", "b", "c", "--repo", repository], "restore accepts only SNAPSHOT and TARGET")
         , (["list", "--unknown"], "unknown option: --unknown")
         ] $ \(args, expected) -> check args expected
   Posix.createNamedPipe fifo Posix.ownerReadMode
@@ -2194,6 +2197,12 @@ testHelp :: IO ()
 testHelp = do
   helpResult <- runExecutable ["--help"]
   assertRightContaining "help explains backup usage" "foldback backup SOURCE" helpResult
+  helpExtra <- runExecutable ["--help", "backup"]
+  assertRightContaining "help with extra arguments still prints usage" "foldback backup SOURCE" helpExtra
+  versionResult <- runExecutable ["--version"]
+  assertRightContaining "version prints the program version" "foldback " versionResult
+  versionExtra <- runExecutable ["--version", "extra"]
+  assertRightContaining "version with extra arguments still prints the version" "foldback " versionExtra
 
 runExecutable :: [String] -> IO (Either String String)
 runExecutable arguments = do
