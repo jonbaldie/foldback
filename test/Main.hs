@@ -116,6 +116,7 @@ tests =
   , ("reject incoherent directory trees", testRejectsIncoherentDirectoryTrees)
   , ("validate deep paths and ancestor precedence", testDeepPaths)
   , ("reject interior-NUL snapshot paths", testRejectsInteriorNulSnapshotPaths)
+  , ("reject unappliable snapshot paths", testRejectsUnappliableSnapshotPaths)
   , ("reject trailing-slash snapshot paths", testRejectsTrailingSlashSnapshotPaths)
   , ("path validation scales subquadratically", testPathValidationScalesSubquadratically)
   , ("help", testHelp)
@@ -1985,6 +1986,69 @@ expectUnsafeSnapshotPath label blamed result = case result of
     && not ("checkForInteriorNuls" `isInfixOf` actual) ->
         pure ()
   _ -> error (label <> "\nexpected unsafe snapshot path naming the NUL text")
+
+testRejectsUnappliableSnapshotPaths :: IO ()
+testRejectsUnappliableSnapshotPaths = do
+  let dummyDigest = Digest (replicate 64 'a')
+      longComponent = replicate 300 'a'
+      maxComponent = replicate 255 'b'
+      assertUnsafe label entries blamed = do
+        result <- try (validatePaths entries) :: IO (Either FoldbackError ())
+        assertEqual label (Left (UnsafeSnapshotPath blamed)) result
+  assertUnsafe "empty symlink target is unsafe" [SymbolicLink "lnk" ""] ""
+  assertUnsafe "over-long directory component is unsafe" [Directory longComponent] longComponent
+  assertUnsafe "over-long file component is unsafe" [RegularFile longComponent dummyDigest 1] longComponent
+  validatePaths [Directory maxComponent, RegularFile (maxComponent </> "f") dummyDigest 1]
+
+  let content = "hi"
+      plantedDigest = Digest (sha256Hex content)
+      emptyLinkSnapshot =
+        Snapshot
+          { snapshotFormat = 1
+          , snapshotName = "empty-link"
+          , snapshotCreatedAt = 1
+          , snapshotEntries = [Directory ".", SymbolicLink "lnk" ""]
+          , snapshotFileCount = 0
+          , snapshotTotalBytes = 0
+          }
+      longComponentSnapshot =
+        Snapshot
+          { snapshotFormat = 1
+          , snapshotName = "long-component"
+          , snapshotCreatedAt = 1
+          , snapshotEntries = [Directory ".", Directory longComponent, RegularFile (longComponent </> "f") plantedDigest 2]
+          , snapshotFileCount = 1
+          , snapshotTotalBytes = 2
+          }
+  rejectCommittedNulSnapshot "empty symlink target" emptyLinkSnapshot "" content
+  rejectCommittedNulSnapshot "over-long path component" longComponentSnapshot longComponent content
+
+  withTemporaryDirectory "foldback-max-component-ok" $ \sandbox -> do
+    let source = sandbox </> "source"
+        repositoryPath = sandbox </> "repository"
+        restored = sandbox </> "restored"
+    createDirectory source
+    writeFile (source </> "f") content
+    planted <- runExecutable ["backup", source, "--repo", repositoryPath, "--name", "base"]
+    assertRightContaining "boundary-component fixture backup" "snapshot base:" planted
+    let snapshot =
+          Snapshot
+            { snapshotFormat = 1
+            , snapshotName = "max-component"
+            , snapshotCreatedAt = 1
+            , snapshotEntries = [Directory ".", Directory maxComponent, RegularFile (maxComponent </> "f") plantedDigest 2]
+            , snapshotFileCount = 1
+            , snapshotTotalBytes = 2
+            }
+        manifestPath = repositoryPath </> "snapshots" </> "max-component"
+    writeSnapshot manifestPath snapshot
+    writeManifestDigest manifestPath (snapshotDigest snapshot)
+    verifyResult <- runExecutable ["verify", "--repo", repositoryPath]
+    assertRightContaining "verify accepts a maximal path component" "verified 2 snapshots" verifyResult
+    restoreResult <- runExecutable ["restore", "max-component", restored, "--repo", repositoryPath]
+    assertRightContaining "restore applies a maximal path component" "restored max-component" restoreResult
+    restoredContent <- readFile (restored </> maxComponent </> "f")
+    assertEqual "restored maximal-component content" content restoredContent
 
 testRejectsTrailingSlashSnapshotPaths :: IO ()
 testRejectsTrailingSlashSnapshotPaths = do
