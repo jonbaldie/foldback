@@ -51,6 +51,8 @@ import System.Directory
   , renameFile
   , setCurrentDirectory
   )
+import System.Environment (lookupEnv, setEnv, unsetEnv)
+import System.Info (os)
 import System.Exit (ExitCode (..), exitFailure)
 import System.FilePath ((</>), takeDirectory, takeFileName)
 import System.IO (IOMode (WriteMode), hClose, hPutStr, openTempFile, withBinaryFile)
@@ -123,6 +125,7 @@ tests =
   , ("reject trailing-slash snapshot paths", testRejectsTrailingSlashSnapshotPaths)
   , ("path validation scales subquadratically", testPathValidationScalesSubquadratically)
   , ("help", testHelp)
+  , ("output survives non-representable path bytes", testOutputEncoding)
   , ("property tests", propertyTests)
   ]
 
@@ -2252,9 +2255,86 @@ testHelp = do
   versionExtra <- runExecutable ["--version", "extra"]
   assertRightContaining "version with extra arguments still prints the version" "foldback " versionExtra
 
+testOutputEncoding :: IO ()
+testOutputEncoding = withTemporaryDirectory "foldback-output-encoding-test" $ \sandbox -> do
+  let source = sandbox </> "source"
+      repository = sandbox </> "repository"
+      -- U+DCFF/U+DCFE are the surrogate escapes GHC uses for the raw bytes
+      -- 0xFF/0xFE, which no UTF-8 locale encoding can represent.
+      invalidTarget = sandbox </> [toEnum 0xDCFF, toEnum 0xDCFE]
+      cafe = "caf\233"
+  createDirectory source
+  writeFile (source </> "a.txt") "data"
+  _ <- runExecutable ["backup", source, "--repo", repository, "--name", "s1"]
+
+  -- The property under test: path bytes that output cannot represent must
+  -- never corrupt a receipt or dump a runtime backtrace. Where the
+  -- platform filename encoding round-trips such bytes (Linux), the restore
+  -- succeeds with exact content. Where it refuses them outright (macOS GHC
+  -- rejects surrogate escapes when creating paths), a clean typed refusal
+  -- is the correct outcome instead.
+  -- GHC truncates argv at surrogate escapes when spawning, so raw bytes
+  -- must reach the child through the shell: printf emits them literally.
+  let rawRestore = "exec foldback restore s1 \"" ++ sandbox ++ "/$(printf '\\377\\376')\" --repo \"" ++ repository ++ "\""
+  restored <- runShellExecutable rawRestore
+  assertRestoredOrCleanRefusal "invalid-byte target" restored (invalidTarget </> "a.txt")
+
+  withLocale "C" $ do
+    cResult <- runExecutable ["restore", "s1", sandbox </> cafe, "--repo", repository]
+    assertRestoredOrCleanRefusal "LANG=C target" cResult (sandbox </> cafe </> "a.txt")
+
+  withLocale "C.UTF-8" $ do
+    utfResult <- runExecutable ["restore", "s1", sandbox </> (cafe ++ "-u"), "--repo", repository]
+    assertRightContaining "restore under a UTF-8 locale exits successfully" "restored s1" utfResult
+    uContent <- readFile (sandbox </> (cafe ++ "-u") </> "a.txt")
+    assertEqual "UTF-8 locale target content is restored" "data" uContent
+
+    writeFile (sandbox </> (cafe ++ "-file")) "not a directory"
+    typedError <- runExecutable ["backup", sandbox </> (cafe ++ "-file"), "--repo", repository, "--name", "s2"]
+    assertLeftContaining "typed error naming a non-ASCII path stays coherent" "source is not a directory:" typedError
+    case typedError of
+      Left message -> assertCleanLine "no runtime backtrace dump corrupts the error" message
+      Right _ -> error "expected a typed error for a file source"
+ where
+  assertRestoredOrCleanRefusal :: String -> Either String String -> FilePath -> IO ()
+  assertRestoredOrCleanRefusal label result contentPath = case result of
+    Right actual | "restored s1" `isInfixOf` actual -> do
+      content <- readFile contentPath
+      assertEqual (label <> " content is restored") "data" content
+    Left message | os == "darwin" && label == "invalid-byte target" ->
+      assertEqual "exact typed refusal" ("restore target is unavailable: " <> (takeDirectory (takeDirectory contentPath) </> "??\n")) message
+    other -> error (label <> " produced an unexpected result: " <> show other)
+  assertCleanLine label message =
+    assertBool label
+      (not ("Uncaught exception" `isInfixOf` message)
+        && not ("HasCallStack" `isInfixOf` message)
+        && length (filter (== '\n') message) <= 1)
+  withLocale value action = bracket saveLocale restoreLocale $ \_ -> do
+    setEnv "LANG" value
+    setEnv "LC_ALL" value
+    action
+  saveLocale = do
+    lang <- lookupEnv "LANG"
+    allVariables <- lookupEnv "LC_ALL"
+    pure (lang, allVariables)
+  restoreLocale (lang, allVariables) = do
+    case lang of
+      Nothing -> unsetEnv "LANG"
+      Just value -> setEnv "LANG" value
+    case allVariables of
+      Nothing -> unsetEnv "LC_ALL"
+      Just value -> setEnv "LC_ALL" value
+
 runExecutable :: [String] -> IO (Either String String)
 runExecutable arguments = do
   (exitCode, standardOutput, standardError) <- readProcessWithExitCode "foldback" arguments ""
+  pure $ case exitCode of
+    ExitSuccess -> Right standardOutput
+    ExitFailure _ -> Left standardError
+
+runShellExecutable :: String -> IO (Either String String)
+runShellExecutable script = do
+  (exitCode, standardOutput, standardError) <- readProcessWithExitCode "sh" ["-c", script] ""
   pure $ case exitCode of
     ExitSuccess -> Right standardOutput
     ExitFailure _ -> Left standardError
