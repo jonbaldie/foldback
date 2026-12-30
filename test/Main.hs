@@ -70,6 +70,7 @@ tests =
   , ("both open modes reject unsupported format", testOpenRejectsUnsupportedFormat)
   , ("both open modes reject an empty path", testOpenRejectsEmptyPath)
   , ("read open rejects an incomplete repository layout", testOpenRejectsIncompleteLayout)
+  , ("both open modes reject symlinked layout directories", testRejectsSymlinkedLayoutDirectories)
   , ("library backup prepares before repository creation", testLibraryBackupPreparation)
   , ("backup manifest traversal order", testBackupManifestTraversalOrder)
   , ("backup and restore", testBackupAndRestore)
@@ -96,6 +97,7 @@ tests =
   , ("reject optionlike name value", testRejectsOptionlikeNameValue)
   , ("reject symlink restore targets", testRejectsSymlinkRestoreTarget)
   , ("reject symlink restore target ancestors", testRejectsSymlinkAncestorRestoreTarget)
+  , ("reject restore target beneath a regular file", testRejectsRestoreTargetBeneathRegularFile)
   , ("reject empty restore target", testRejectsEmptyRestoreTarget)
   , ("validate empty restore target before repository and snapshot checks", testValidatesEmptyRestoreTargetFirst)
   , ("reject empty repository path", testRejectsEmptyRepositoryPath)
@@ -151,6 +153,7 @@ testTypedErrors = withTemporaryDirectory "foldback-typed-errors" $ \sandbox -> d
   let examples =
         [ (EmptyRepositoryPath, "repository path cannot be empty")
         , (NotARepository "example", "not a foldback repository: example")
+        , (RepositoryLayoutNotDirectory "example", "repository layout directory is not a directory: example")
         , (UnsupportedRepositoryFormat, "unsupported repository format")
         , (EmptySource, "source cannot be empty")
         , (SourceNotDirectory "example", "source is not a directory: example")
@@ -163,6 +166,7 @@ testTypedErrors = withTemporaryDirectory "foldback-typed-errors" $ \sandbox -> d
         , (RestoreTargetOverlapsRepository, "restore target must be outside the repository")
         , (RestoreTargetNotEmpty "example", "restore target is not empty: example")
         , (RestoreTargetNotDirectory "example", "restore target is not a directory: example")
+        , (RestoreTargetUnavailable "example", "restore target is unavailable: example")
         , (UnsupportedFilesystemEntry "example", "unsupported filesystem entry: example")
         , (ConflictingObjectSizes "example", "object has conflicting sizes: example")
         , (InvalidObjectName "example", "invalid object name: example")
@@ -311,10 +315,48 @@ testOpenRejectsIncompleteLayout = withTemporaryDirectory "foldback-incomplete-la
       if isDirectory
         then createDirectory (repositoryPath </> name)
         else writeFile (repositoryPath </> name) ""
+    let expected = case filter (\(_, isDirectoryEntry) -> not isDirectoryEntry) entries of
+          [(badName, _)] -> "repository layout directory is not a directory: " <> repositoryPath </> badName
+          _ -> "not a foldback repository: " <> repositoryPath
     assertRepositoryOpenFails
       ("read open rejects a repository with " <> label)
-      ("not a foldback repository: " <> repositoryPath)
+      expected
       (openRepository repositoryPath)
+
+testRejectsSymlinkedLayoutDirectories :: IO ()
+testRejectsSymlinkedLayoutDirectories = withTemporaryDirectory "foldback-symlinked-layout-test" $ \sandbox -> do
+  let outside = sandbox </> "outside"
+  createDirectory outside
+  forM_ (zip [0 :: Int ..] ["objects", "snapshots"]) $ \(index, linked) -> do
+    let repositoryPath = sandbox </> ("repository-" <> show index)
+        other = if linked == "objects" then "snapshots" else "objects"
+        expected = "repository layout directory is not a directory: " <> repositoryPath </> linked
+    createDirectory repositoryPath
+    writeFile (repositoryPath </> "FORMAT") "foldback 1\n"
+    createDirectoryLink outside (repositoryPath </> linked)
+    createDirectory (repositoryPath </> other)
+    assertRepositoryOpenFails
+      ("read open rejects a symlinked " <> linked <> " directory")
+      expected
+      (openRepository repositoryPath)
+    assertRepositoryOpenFails
+      ("create-or-open rejects a symlinked " <> linked <> " directory")
+      expected
+      (createOrOpenRepository repositoryPath)
+    listResult <- runExecutable ["list", "--repo", repositoryPath]
+    assertLeftContaining
+      ("list refuses a repository with a symlinked " <> linked <> " directory")
+      expected
+      listResult
+
+  let source = sandbox </> "source"
+      repositoryPath = sandbox </> "repository"
+  createDirectory source
+  writeFile (source </> "a.txt") "data"
+  _ <- runExecutable ["backup", source, "--repo", repositoryPath, "--name", "s1"]
+  createDirectoryLink repositoryPath (sandbox </> "repository-link")
+  linkedRootResult <- runExecutable ["restore", "s1", sandbox </> "restored", "--repo", sandbox </> "repository-link"]
+  assertRightContaining "a symlinked repository root path still opens" "restored s1" linkedRootResult
 
 testOpenRejectsEmptyPath :: IO ()
 testOpenRejectsEmptyPath = do
@@ -988,6 +1030,36 @@ testRejectsOptionlikeSnapshotName = withTemporaryDirectory "foldback-optionlike-
   restoreResult <- runExecutable ["restore", "my-backup", sandbox </> "restored", "--repo", repository]
   assertRightContaining "dash-inside names restore cleanly" "restored my-backup" restoreResult
 
+  -- A legacy snapshot whose name begins with '-' can still be listed, but
+  -- only the terminator form can address it.
+  let legacySnapshot =
+        Snapshot
+          { snapshotFormat = 1
+          , snapshotName = "-old"
+          , snapshotCreatedAt = 1
+          , snapshotEntries = [Directory ".", RegularFile "a.txt" (Digest (sha256Hex "data")) 4]
+          , snapshotFileCount = 1
+          , snapshotTotalBytes = 4
+          }
+      legacyManifestPath = repository </> "snapshots" </> "-old"
+  writeSnapshot legacyManifestPath legacySnapshot
+  writeManifestDigest legacyManifestPath (snapshotDigest legacySnapshot)
+  legacyListed <- runExecutable ["list", "--repo", repository]
+  assertRightContaining "legacy dash-leading snapshot is listed" "-old\t1 files" legacyListed
+  dashRestore <- runExecutable ["restore", "-old", sandbox </> "legacy-restored", "--repo", repository]
+  assertLeftContaining "dash-leading snapshot needs the terminator" "unknown option: -old" dashRestore
+  legacyRestored <- runExecutable ["restore", "--repo", repository, "--", "-old", sandbox </> "legacy-restored"]
+  assertRightContaining "terminator restores a dash-leading snapshot" "restored -old" legacyRestored
+
+  createDirectory (sandbox </> "-src")
+  writeFile (sandbox </> "-src" </> "b.txt") "dash"
+  dashSource <- bracket getCurrentDirectory setCurrentDirectory $ \_ -> do
+    setCurrentDirectory sandbox
+    runExecutable ["backup", "--repo", repository, "--name", "from-dash", "--", "-src"]
+  assertRightContaining "terminator accepts a dash-leading source path" "snapshot from-dash" dashSource
+  missingRepoAfterTerminator <- runExecutable ["restore", "--", "--repo", repository]
+  assertLeftContaining "tokens after the terminator are positional" "--repo is required" missingRepoAfterTerminator
+
 testRejectsInvalidSnapshotNameBeforeRepositoryInitialization :: IO ()
 testRejectsInvalidSnapshotNameBeforeRepositoryInitialization =
   withTemporaryDirectory "foldback-invalid-name-initialization-test" $ \sandbox -> do
@@ -1153,6 +1225,35 @@ testRejectsSymlinkAncestorRestoreTarget = withTemporaryDirectory "foldback-symli
   assertRightContaining "restore beneath a real ancestor still works" "restored s1" realResult
   restoredContent <- readFile (sandbox </> "real-parent" </> "new-target" </> "a.txt")
   assertEqual "restored content beneath a real ancestor" "data" restoredContent
+
+testRejectsRestoreTargetBeneathRegularFile :: IO ()
+testRejectsRestoreTargetBeneathRegularFile = withTemporaryDirectory "foldback-target-beneath-file-test" $ \sandbox -> do
+  let source = sandbox </> "source"
+      repository = sandbox </> "repository"
+      blocker = sandbox </> "blocker"
+  createDirectory source
+  writeFile (source </> "a.txt") "data"
+  _ <- runExecutable ["backup", source, "--repo", repository, "--name", "s1"]
+  writeFile blocker "not a directory"
+
+  beneathResult <- runExecutable ["restore", "s1", blocker </> "sub", "--repo", repository]
+  assertLeftContaining
+    "restore beneath a regular file is a typed refusal"
+    ("restore target is not a directory: " <> blocker </> "sub")
+    beneathResult
+  blockerContent <- readFile blocker
+  assertEqual "the regular file ancestor is untouched" "not a directory" blockerContent
+  beneathExists <- doesPathExist (blocker </> "sub")
+  assertEqual "nothing was created beneath the regular file" False beneathExists
+
+  itselfResult <- runExecutable ["restore", "s1", blocker, "--repo", repository]
+  assertLeftContaining
+    "restore onto a regular file stays a typed refusal"
+    ("restore target is not a directory: " <> blocker)
+    itselfResult
+
+  nestedResult <- runExecutable ["restore", "s1", sandbox </> "p" </> "q" </> "out", "--repo", repository]
+  assertRightContaining "missing target under missing parents is still created" "restored s1" nestedResult
 
 testRejectsEmptyRestoreTarget :: IO ()
 testRejectsEmptyRestoreTarget = withTemporaryDirectory "foldback-empty-target-test" $ \sandbox -> do

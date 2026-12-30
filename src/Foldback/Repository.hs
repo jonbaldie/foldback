@@ -129,15 +129,12 @@ openRepositoryWithInitialization initialize repositoryPath = do
   when initialize $ do
     createDirectoryIfMissing True (objectsDirectory repository)
     createDirectoryIfMissing True (snapshotsDirectory repository)
+    requireLayoutDirectories repositoryPath repository
     writeFileIfMissing (formatPath repository) repositoryFormat
   requireRegularFile (formatPath repository) (NotARepository repositoryPath) RepositoryFormatNotRegularFile
   format <- readStrictFile (formatPath repository)
   unless (format == repositoryFormat) (throwIO UnsupportedRepositoryFormat)
-  -- Repository operations list these directories directly, so a handle must
-  -- never be issued for a layout that is missing either of them.
-  objectsExist <- doesDirectoryExist (objectsDirectory repository)
-  snapshotsExist <- doesDirectoryExist (snapshotsDirectory repository)
-  unless (objectsExist && snapshotsExist) (throwIO (NotARepository repositoryPath))
+  requireLayoutDirectories repositoryPath repository
   pure repository
 
 repositoryAt :: FilePath -> Repository
@@ -552,6 +549,23 @@ nodeStatus path = do
     Left err -> ioError err
     Right status -> pure (Just status)
 
+-- Repository operations list and write through these directories directly,
+-- so a handle must never be issued for a layout that is missing either of
+-- them or delegates storage outside the repository through a symlink.
+requireLayoutDirectories :: FilePath -> Repository -> IO ()
+requireLayoutDirectories repositoryPath repository = do
+  requireLayoutDirectory repositoryPath (objectsDirectory repository)
+  requireLayoutDirectory repositoryPath (snapshotsDirectory repository)
+
+requireLayoutDirectory :: FilePath -> FilePath -> IO ()
+requireLayoutDirectory repositoryPath path = do
+  status <- nodeStatus path
+  case status of
+    Nothing -> throwIO (NotARepository repositoryPath)
+    Just fileStatus
+      | Posix.isDirectory fileStatus -> pure ()
+      | otherwise -> throwIO (RepositoryLayoutNotDirectory path)
+
 requireRegularFile :: FilePath -> FoldbackError -> FoldbackError -> IO ()
 requireRegularFile path missing invalid = do
   status <- nodeStatus path
@@ -696,7 +710,34 @@ prepareTarget unnormalisedTarget = do
   case targetStatus of
     Right status | Posix.isDirectory status -> requireEmptyTarget target
     Right _ -> throwIO (RestoreTargetNotDirectory target)
-    Left _ -> createDirectoryIfMissing True target
+    Left err
+      | isDoesNotExistError err -> createRestoreTarget target
+      | otherwise -> rejectUnusableTarget target
+
+createRestoreTarget :: FilePath -> IO ()
+createRestoreTarget target = do
+  result <- tryIOError (createDirectoryIfMissing True target)
+  case result of
+    Right () -> pure ()
+    Left _ -> rejectUnusableTarget target
+
+-- The target cannot be created or inspected. Classify by the first existing
+-- prefix: a non-directory ancestor (which makes the lstat fail with ENOTDIR)
+-- is reported like a non-directory target, and any other failure (such as a
+-- permission error) is a typed refusal rather than a raw IOException.
+rejectUnusableTarget :: FilePath -> IO ()
+rejectUnusableTarget target = go (pathPrefixes target)
+ where
+  go [] = throwIO (RestoreTargetUnavailable target)
+  go (prefix : rest) = do
+    result <- tryIOError (Posix.getSymbolicLinkStatus prefix)
+    case result of
+      Right status
+        | Posix.isDirectory status -> go rest
+        | otherwise -> throwIO (RestoreTargetNotDirectory target)
+      Left err
+        | isDoesNotExistError err -> go rest
+        | otherwise -> throwIO (RestoreTargetUnavailable target)
 
 requireEmptyTarget :: FilePath -> IO ()
 requireEmptyTarget target = do
