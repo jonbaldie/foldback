@@ -6,6 +6,7 @@ data FoldbackError
   = EmptyRepositoryPath
   | NotARepository FilePath
   | RepositoryFormatNotRegularFile
+  | RepositoryLayoutNotDirectory FilePath
   | UnsupportedRepositoryFormat
   | EmptySource
   | SourceNotDirectory FilePath
@@ -19,6 +20,9 @@ data FoldbackError
   | RestoreTargetOverlapsRepository
   | RestoreTargetNotEmpty FilePath
   | RestoreTargetNotDirectory FilePath
+  | RestoreTargetLockNotRegularFile FilePath
+  | RestoreAlreadyInProgress FilePath
+  | RestoreTargetUnavailable FilePath
   | UnsupportedFilesystemEntry FilePath
   | ConflictingObjectSizes String
   | InvalidObjectName String
@@ -52,6 +56,7 @@ renderError problem = case problem of
   EmptyRepositoryPath -> "repository path cannot be empty"
   NotARepository p -> "not a foldback repository: " <> p
   RepositoryFormatNotRegularFile -> "repository format marker is not a regular file"
+  RepositoryLayoutNotDirectory p -> "repository layout directory is not a directory: " <> p
   UnsupportedRepositoryFormat -> "unsupported repository format"
   EmptySource -> "source cannot be empty"
   SourceNotDirectory p -> "source is not a directory: " <> p
@@ -65,6 +70,9 @@ renderError problem = case problem of
   RestoreTargetOverlapsRepository -> "restore target must be outside the repository"
   RestoreTargetNotEmpty p -> "restore target is not empty: " <> p
   RestoreTargetNotDirectory p -> "restore target is not a directory: " <> p
+  RestoreTargetLockNotRegularFile p -> "restore lock is not a regular file: " <> p
+  RestoreAlreadyInProgress p -> "restore already in progress: " <> p
+  RestoreTargetUnavailable p -> "restore target is unavailable: " <> p
   UnsupportedFilesystemEntry p -> "unsupported filesystem entry: " <> p
   ConflictingObjectSizes p -> "object has conflicting sizes: " <> p
   InvalidObjectName p -> "invalid object name: " <> p
