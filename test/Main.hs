@@ -987,6 +987,36 @@ testRejectsOptionlikeSnapshotName = withTemporaryDirectory "foldback-optionlike-
   restoreResult <- runExecutable ["restore", "my-backup", sandbox </> "restored", "--repo", repository]
   assertRightContaining "dash-inside names restore cleanly" "restored my-backup" restoreResult
 
+  -- A legacy snapshot whose name begins with '-' can still be listed, but
+  -- only the terminator form can address it.
+  let legacySnapshot =
+        Snapshot
+          { snapshotFormat = 1
+          , snapshotName = "-old"
+          , snapshotCreatedAt = 1
+          , snapshotEntries = [Directory ".", RegularFile "a.txt" (Digest (sha256Hex "data")) 4]
+          , snapshotFileCount = 1
+          , snapshotTotalBytes = 4
+          }
+      legacyManifestPath = repository </> "snapshots" </> "-old"
+  writeSnapshot legacyManifestPath legacySnapshot
+  writeManifestDigest legacyManifestPath (snapshotDigest legacySnapshot)
+  legacyListed <- runExecutable ["list", "--repo", repository]
+  assertRightContaining "legacy dash-leading snapshot is listed" "-old\t1 files" legacyListed
+  dashRestore <- runExecutable ["restore", "-old", sandbox </> "legacy-restored", "--repo", repository]
+  assertLeftContaining "dash-leading snapshot needs the terminator" "unknown option: -old" dashRestore
+  legacyRestored <- runExecutable ["restore", "--repo", repository, "--", "-old", sandbox </> "legacy-restored"]
+  assertRightContaining "terminator restores a dash-leading snapshot" "restored -old" legacyRestored
+
+  createDirectory (sandbox </> "-src")
+  writeFile (sandbox </> "-src" </> "b.txt") "dash"
+  dashSource <- bracket getCurrentDirectory setCurrentDirectory $ \_ -> do
+    setCurrentDirectory sandbox
+    runExecutable ["backup", "--repo", repository, "--name", "from-dash", "--", "-src"]
+  assertRightContaining "terminator accepts a dash-leading source path" "snapshot from-dash" dashSource
+  missingRepoAfterTerminator <- runExecutable ["restore", "--", "--repo", repository]
+  assertLeftContaining "tokens after the terminator are positional" "--repo is required" missingRepoAfterTerminator
+
 testRejectsInvalidSnapshotNameBeforeRepositoryInitialization :: IO ()
 testRejectsInvalidSnapshotNameBeforeRepositoryInitialization =
   withTemporaryDirectory "foldback-invalid-name-initialization-test" $ \sandbox -> do
